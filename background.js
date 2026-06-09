@@ -29,12 +29,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'START_BULK_DOWNLOAD':
       // Support both legacy msg.urls (fallback) and new msg.items with domIndex
       const itemsToDownload = msg.items || (msg.urls || []).map((url, idx) => ({ url, domIndex: -1 }));
-      startConcurrentDownload(itemsToDownload);
+      startConcurrentDownload(itemsToDownload, msg.token);
       sendResponse({ success: true });
       return true;
 
     case 'STOP_BULK_DOWNLOAD':
       stopDownload();
+      sendResponse({ success: true });
+      return true;
+
+    case 'RETRY_FAILED_DOWNLOADS':
+      retryFailedDownloads();
       sendResponse({ success: true });
       return true;
 
@@ -60,7 +65,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // ===== Concurrent download queue engine =====
 
-function startConcurrentDownload(items) {
+function startConcurrentDownload(items, token) {
   const now = new Date();
   const YYYY = now.getFullYear();
   const MM = String(now.getMonth() + 1).padStart(2, '0');
@@ -77,6 +82,7 @@ function startConcurrentDownload(items) {
     total: items.length,
     completed: 0,
     currentFile: '',
+    token: token,
     items: items.map((item, idx) => ({
       url: item.url,
       domIndex: item.domIndex,
@@ -112,11 +118,17 @@ function processNext() {
     
     downloadState.currentFile = filename;
 
+    const headers = [];
+    if (downloadState.token && item.url.includes('/backend-api/')) {
+      headers.push({ name: 'Authorization', value: `Bearer ${downloadState.token}` });
+    }
+
     chrome.downloads.download({
       url: item.url,
       filename: filename,
       conflictAction: 'uniquify',
-      saveAs: false
+      saveAs: false,
+      headers: headers
     }, (downloadId) => {
       if (chrome.runtime.lastError) {
         console.error(`[bg] download failed synchronously for ${filename}:`, chrome.runtime.lastError.message);
@@ -143,20 +155,20 @@ function finishDownload() {
   downloadState.justFinished = true;
   activeCount = 0;
 
-  // Broadcast completion to popup
-  chrome.runtime.sendMessage({
+  const payload = {
     type: 'DOWNLOAD_COMPLETE',
-    total: downloadState.total
-  }).catch(() => {});
+    total: downloadState.total,
+    items: downloadState.items
+  };
+
+  // Broadcast completion to popup
+  chrome.runtime.sendMessage(payload).catch(() => {});
 
   // Broadcast completion to all tabs (for the page widget & cover cleanup)
   chrome.tabs.query({}, (tabs) => {
     tabs.forEach(tab => {
       if (tab.id) {
-        chrome.tabs.sendMessage(tab.id, {
-          type: 'DOWNLOAD_COMPLETE',
-          total: downloadState.total
-        }).catch(() => {});
+        chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
       }
     });
   });
@@ -204,6 +216,7 @@ chrome.downloads.onChanged.addListener((delta) => {
 
   if (delta.state?.current === 'complete') {
     item.status = 'completed';
+    saveToDownloadedHistory(item.url);
     activeDownloads.delete(delta.id);
     activeCount--;
     downloadState.completed++;
@@ -254,4 +267,53 @@ function guessExtension(url) {
   } catch {
     return 'png';
   }
+}
+
+function retryFailedDownloads() {
+  if (downloadState.isDownloading) return;
+
+  const failedItems = downloadState.items.filter(item => item.status === 'failed');
+  if (failedItems.length === 0) return;
+
+  failedItems.forEach(item => {
+    item.status = 'queued';
+  });
+
+  downloadState.isDownloading = true;
+  downloadState.justFinished = false;
+  downloadState.completed = downloadState.total - failedItems.length;
+
+  downloadQueue = [...failedItems];
+  activeDownloads.clear();
+  activeCount = 0;
+
+  notifyProgress();
+  processNext();
+}
+
+function getFileId(url) {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    const id = parsed.searchParams.get('id') || '';
+    const match = id.match(/file[_-][a-zA-Z0-9]+/);
+    if (match) return match[0];
+    const pathMatch = url.match(/file[_-][a-zA-Z0-9]+/);
+    if (pathMatch) return pathMatch[0];
+  } catch {
+    const match = url.match(/file[_-][a-zA-Z0-9]+/);
+    if (match) return match[0];
+  }
+  return '';
+}
+
+function saveToDownloadedHistory(url) {
+  const fileId = getFileId(url);
+  if (!fileId) return;
+
+  chrome.storage.local.get(['downloaded_images'], (result) => {
+    const history = result.downloaded_images || {};
+    history[fileId] = Date.now();
+    chrome.storage.local.set({ downloaded_images: history });
+  });
 }

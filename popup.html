@@ -100,12 +100,20 @@
         </svg>
         Stop Download
       </button>
-      <button class="btn btn-download" id="popupDoneBtn" style="margin-top: 12px; width: 100%; display: none;">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;">
-          <polyline points="20 6 9 17 4 12"></polyline>
-        </svg>
-        Done
-      </button>
+      <div id="popupCompleteActions" style="margin-top: 12px; display: none; gap: 8px; width: 100%;">
+        <button class="btn" id="popupRetryBtn" style="display: none; flex: 1; background: linear-gradient(135deg, #f59e0b, #d97706); color: white; border: none; align-items: center; justify-content: center; font-weight: 600; font-family: inherit;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+          </svg>
+          Retry
+        </button>
+        <button class="btn btn-download" id="popupDoneBtn" style="flex: 1; display: flex; align-items: center; justify-content: center; margin-top: 0;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;">
+            <polyline points="20 6 9 17 4 12"></polyline>
+          </svg>
+          Done
+        </button>
+      </div>
     </div>
 
     <!-- Error / Wrong page message -->

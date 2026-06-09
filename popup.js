@@ -20,6 +20,10 @@ const progressFill    = document.getElementById('progressFill');
 const progressDetail  = document.getElementById('progressDetail');
 const errorCard       = document.getElementById('errorCard');
 const errorText       = document.getElementById('errorText');
+const popupCompleteActions = document.getElementById('popupCompleteActions');
+const popupRetryBtn   = document.getElementById('popupRetryBtn');
+const popupDoneBtn    = document.getElementById('popupDoneBtn');
+const popupStopBtn    = document.getElementById('popupStopBtn');
 
 let currentTabId = null;
 
@@ -37,7 +41,7 @@ async function init() {
       return;
     }
     if (dlState && dlState.justFinished) {
-      showDownloadComplete(dlState.total);
+      showDownloadComplete(dlState);
       return;
     }
 
@@ -168,28 +172,48 @@ function showDownloadProgress(dl) {
   const track = document.querySelector('.progress-track');
   if (track) track.style.display = 'block';
 
+  const failedCount = dl.items ? dl.items.filter(item => item.status === 'failed').length : 0;
+  if (failedCount > 0) {
+    progressLabel.textContent = `Downloading (${failedCount} failed)…`;
+  } else {
+    progressLabel.textContent = 'Downloading…';
+  }
+
   progressCount.textContent = dl.completed + ' / ' + dl.total;
   const pct = dl.total > 0 ? (dl.completed / dl.total) * 100 : 0;
   progressFill.style.width = pct + '%';
   progressDetail.textContent = dl.currentFile || '';
 
-  const stopBtn = document.getElementById('popupStopBtn');
-  const doneBtn = document.getElementById('popupDoneBtn');
-  if (stopBtn) stopBtn.style.display = 'flex';
-  if (doneBtn) doneBtn.style.display = 'none';
+  if (popupStopBtn) popupStopBtn.style.display = 'flex';
+  if (popupCompleteActions) popupCompleteActions.style.display = 'none';
 }
 
-function showDownloadComplete(total) {
-  setStatus('success', 'Download complete!');
+function showDownloadComplete(dl) {
+  const total = dl.total || 0;
+  const items = dl.items || [];
+  const failedCount = items.filter(item => item.status === 'failed').length;
+
+  if (failedCount > 0) {
+    setStatus('error', `${failedCount} download${failedCount > 1 ? 's' : ''} failed`);
+    progressLabel.textContent = 'Failed';
+    progressDetail.textContent = `Completed with ${failedCount} failure${failedCount > 1 ? 's' : ''}`;
+    
+    if (popupRetryBtn) popupRetryBtn.style.display = 'flex';
+  } else {
+    setStatus('success', 'Download complete!');
+    progressLabel.textContent = 'Done!';
+    progressDetail.textContent = 'All images saved to Downloads/ChatGPT_Images';
+    
+    if (popupRetryBtn) popupRetryBtn.style.display = 'none';
+  }
+
   progressSection.style.display = 'block';
 
   const track = document.querySelector('.progress-track');
   if (track) track.style.display = 'none';
 
-  progressLabel.textContent = 'Done!';
   progressCount.textContent = total + ' / ' + total;
   progressFill.style.width = '100%';
-  progressDetail.textContent = 'All images saved to Downloads/ChatGPT_Images';
 
   selectBtn.style.display   = 'none';
   downloadBtn.style.display = 'none';
@@ -197,10 +221,8 @@ function showDownloadComplete(total) {
   instructions.style.display = 'none';
   infoCard.style.display    = 'none';
 
-  const stopBtn = document.getElementById('popupStopBtn');
-  const doneBtn = document.getElementById('popupDoneBtn');
-  if (stopBtn) stopBtn.style.display = 'none';
-  if (doneBtn) doneBtn.style.display = 'flex';
+  if (popupStopBtn) popupStopBtn.style.display = 'none';
+  if (popupCompleteActions) popupCompleteActions.style.display = 'flex';
 }
 
 /* ---------- Event Listeners ---------- */
@@ -225,21 +247,27 @@ downloadBtn.addEventListener('click', async () => {
   // Send to background for concurrent download
   chrome.runtime.sendMessage({
     type: 'START_BULK_DOWNLOAD',
-    items: resp.items
+    items: resp.items,
+    token: resp.token
   });
 
   // Show progress UI immediately
   showDownloadProgress({ completed: 0, total: resp.items.length, currentFile: '' });
 });
 
-const popupStopBtn = document.getElementById('popupStopBtn');
 if (popupStopBtn) {
   popupStopBtn.addEventListener('click', () => {
     chrome.runtime.sendMessage({ type: 'STOP_BULK_DOWNLOAD' });
   });
 }
 
-const popupDoneBtn = document.getElementById('popupDoneBtn');
+if (popupRetryBtn) {
+  popupRetryBtn.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'RETRY_FAILED_DOWNLOADS' });
+    showDownloadProgress({ completed: 0, total: 0, currentFile: '', items: [] });
+  });
+}
+
 if (popupDoneBtn) {
   popupDoneBtn.addEventListener('click', async () => {
     await chrome.runtime.sendMessage({ type: 'CLEAR_FINISHED' });
@@ -257,7 +285,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     }
   }
   if (msg.type === 'DOWNLOAD_COMPLETE') {
-    showDownloadComplete(msg.total);
+    showDownloadComplete(msg);
   }
   if (msg.type === 'DOWNLOAD_STOPPED') {
     init();

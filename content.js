@@ -17,9 +17,13 @@
   let overlayMap     = new Map(); // img → overlay element
   let observer       = null;
   let hiResUrlMap    = new Map(); // fileId -> high-resolution URL cache
-  let dlState        = { isDownloading: false, isCompleted: false, completed: 0, total: 0 };
+  let dlState        = { isDownloading: false, isCompleted: false, completed: 0, total: 0, failed: 0 };
   let widgetEl       = null;
   let accessToken    = null;
+  let lastFetchedCursor    = '';
+  let hasFetchedAllHistory = false;
+  let isFetchingHistory    = false;
+  let coverMap             = new Map(); // domIndex -> cover element
 
   const P = 'cgpt-bdl'; // class prefix for isolation
 
@@ -397,6 +401,63 @@
         border-radius: 2px !important;
         transition: width 0.2s ease !important;
       }
+      
+      /* ---- Glassmorphic Confirmation Modal ---- */
+      .cgpt-modal-overlay {
+        position: fixed !important;
+        inset: 0 !important;
+        background: rgba(0, 0, 0, 0.4) !important;
+        backdrop-filter: blur(8px) !important;
+        -webkit-backdrop-filter: blur(8px) !important;
+        z-index: 10000000 !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        animation: cgpt-fade-in 0.2s ease-out !important;
+        font-family: system-ui, -apple-system, sans-serif !important;
+      }
+      .cgpt-modal {
+        background: rgba(20, 20, 25, 0.92) !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 16px !important;
+        padding: 24px !important;
+        width: 340px !important;
+        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5) !important;
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 16px !important;
+        color: white !important;
+        box-sizing: border-box !important;
+        animation: cgpt-slide-up 0.25s cubic-bezier(0.16, 1, 0.3, 1) !important;
+      }
+      .cgpt-modal-title {
+        font-size: 16px !important;
+        font-weight: 700 !important;
+        margin: 0 !important;
+        background: linear-gradient(135deg, #a78bfa, #818cf8) !important;
+        -webkit-background-clip: text !important;
+        -webkit-text-fill-color: transparent !important;
+      }
+      .cgpt-modal-text {
+        font-size: 13px !important;
+        line-height: 1.5 !important;
+        color: #e4e4e7 !important;
+        margin: 0 !important;
+      }
+      .cgpt-modal-actions {
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 8px !important;
+        margin-top: 4px !important;
+      }
+      @keyframes cgpt-fade-in {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @keyframes cgpt-slide-up {
+        from { transform: translateY(12px) scale(0.96); opacity: 0; }
+        to { transform: translateY(0) scale(1); opacity: 1; }
+      }
     `;
     document.head.appendChild(s);
   }
@@ -484,7 +545,7 @@
         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
       </svg>
     `;
-    dlBtn.addEventListener('click', (e) => {
+    dlBtn.addEventListener('click', async (e) => {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -493,9 +554,11 @@
 
       const fullUrl = getFullResUrl(img);
       if (fullUrl && !fullUrl.startsWith('data:')) {
+        const token = accessToken || await getAccessToken();
         chrome.runtime.sendMessage({
           type: 'START_BULK_DOWNLOAD',
-          items: [{ url: fullUrl, domIndex: index }]
+          items: [{ url: fullUrl, domIndex: index }],
+          token: token
         });
       }
     }, true);
@@ -706,6 +769,7 @@
    */
   function getFullResUrl(img) {
     let url = img.src || img.currentSrc || '';
+    let finalUrl = '';
 
     // --- Try API High-Res Cache Map first ---
     let fileId = getFileId(url);
@@ -720,55 +784,77 @@
       const link = img.closest('a[href]');
       if (link) fileId = getFileId(link.href);
     }
+
     if (fileId && hiResUrlMap.has(fileId)) {
-      return hiResUrlMap.get(fileId);
-    }
+      finalUrl = hiResUrlMap.get(fileId);
+    } else {
+      // --- Strategy 1: Unwrap Next.js /_next/image proxy ---
+      if (url.includes('/_next/image')) {
+        try {
+          const parsed = new URL(url, window.location.origin);
+          const original = parsed.searchParams.get('url');
+          if (original) {
+            // original may be relative (e.g. /backend-api/...) or absolute
+            url = original.startsWith('http')
+              ? original
+              : new URL(original, parsed.origin).href;
+          }
+        } catch (e) { /* keep url as-is */ }
+      }
 
-    // --- Strategy 1: Unwrap Next.js /_next/image proxy ---
-    if (url.includes('/_next/image')) {
-      try {
-        const parsed = new URL(url, window.location.origin);
-        const original = parsed.searchParams.get('url');
-        if (original) {
-          // original may be relative (e.g. /backend-api/...) or absolute
-          url = original.startsWith('http')
-            ? original
-            : new URL(original, parsed.origin).href;
+      // --- Strategy 2: Check srcset for the highest resolution ---
+      const srcset = img.getAttribute('srcset');
+      if (srcset) {
+        const best = pickBestFromSrcset(srcset);
+        if (best) {
+          // Also unwrap if the srcset entry is a /_next/image URL
+          if (best.includes('/_next/image')) {
+            try {
+              const p = new URL(best, window.location.origin);
+              const o = p.searchParams.get('url');
+              if (o) {
+                finalUrl = o.startsWith('http') ? o : new URL(o, p.origin).href;
+              }
+            } catch {}
+          }
+          if (!finalUrl) {
+            finalUrl = best.startsWith('http') ? best : new URL(best, window.location.origin).href;
+          }
         }
-      } catch (e) { /* keep url as-is */ }
-    }
+      }
 
-    // --- Strategy 2: Check srcset for the highest resolution ---
-    const srcset = img.getAttribute('srcset');
-    if (srcset) {
-      const best = pickBestFromSrcset(srcset);
-      if (best) {
-        // Also unwrap if the srcset entry is a /_next/image URL
-        if (best.includes('/_next/image')) {
-          try {
-            const p = new URL(best, window.location.origin);
-            const o = p.searchParams.get('url');
-            if (o) return o.startsWith('http') ? o : new URL(o, p.origin).href;
-          } catch {}
+      if (!finalUrl) {
+        // --- Strategy 3: Data attributes ---
+        for (const attr of ['data-src', 'data-full-src', 'data-original']) {
+          const val = img.getAttribute(attr);
+          if (val && !val.startsWith('data:') && val.length > 10) {
+            finalUrl = val;
+            break;
+          }
         }
-        return best.startsWith('http') ? best : new URL(best, window.location.origin).href;
+      }
+
+      if (!finalUrl) {
+        // --- Strategy 4: Parent <a> link ---
+        const link = img.closest('a[href]');
+        if (link) {
+          const href = link.href;
+          if (href.includes('estuary') || href.includes('oaiusercontent')) {
+            finalUrl = href;
+          }
+        }
+      }
+
+      if (!finalUrl) {
+        finalUrl = url;
       }
     }
 
-    // --- Strategy 3: Data attributes ---
-    for (const attr of ['data-src', 'data-full-src', 'data-original']) {
-      const val = img.getAttribute(attr);
-      if (val && !val.startsWith('data:') && val.length > 10) return val;
+    if (finalUrl && !finalUrl.startsWith('http') && !finalUrl.startsWith('data:')) {
+      finalUrl = new URL(finalUrl, window.location.origin).href;
     }
 
-    // --- Strategy 4: Parent <a> link ---
-    const link = img.closest('a[href]');
-    if (link) {
-      const href = link.href;
-      if (href.includes('estuary') || href.includes('oaiusercontent')) return href;
-    }
-
-    return url;
+    return finalUrl;
   }
 
   /** Parse a srcset string and return the URL with the largest width/density. */
@@ -876,6 +962,63 @@
     return '';
   }
 
+  function sleep(ms) {
+    return new Promise(r => setTimeout(r, ms));
+  }
+
+  function checkAlreadyDownloaded(items) {
+    return new Promise((resolve) => {
+      chrome.storage.local.get(['downloaded_images'], (result) => {
+        const history = result.downloaded_images || {};
+        const duplicates = items.filter(item => {
+          const fileId = getFileId(item.url);
+          return fileId && history.hasOwnProperty(fileId);
+        });
+        resolve(duplicates);
+      });
+    });
+  }
+
+  function showDuplicateConfirmModal(dupCount, totalCount) {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.className = 'cgpt-modal-overlay';
+
+      const modal = document.createElement('div');
+      modal.className = 'cgpt-modal';
+
+      modal.innerHTML = `
+        <h3 class="cgpt-modal-title">Duplicate Images Detected</h3>
+        <p class="cgpt-modal-text">
+          <strong>${dupCount}</strong> of the <strong>${totalCount}</strong> selected images have already been downloaded previously.
+        </p>
+        <div class="cgpt-modal-actions">
+          <button class="cgpt-w-btn cgpt-w-btn-secondary" id="cgpt-modal-skip">Skip & Download New (Leave)</button>
+          <button class="cgpt-w-btn cgpt-w-btn-primary" id="cgpt-modal-all">Download All Again</button>
+          <button class="cgpt-w-btn cgpt-w-btn-danger" id="cgpt-modal-cancel" style="background: rgba(239, 68, 68, 0.1) !important; color: #f87171 !important; border: 1px solid rgba(239, 68, 68, 0.2) !important;">Cancel Download</button>
+        </div>
+      `;
+
+      overlay.appendChild(modal);
+      document.body.appendChild(overlay);
+
+      overlay.querySelector('#cgpt-modal-skip').onclick = () => {
+        overlay.remove();
+        resolve('skip');
+      };
+
+      overlay.querySelector('#cgpt-modal-all').onclick = () => {
+        overlay.remove();
+        resolve('all');
+      };
+
+      overlay.querySelector('#cgpt-modal-cancel').onclick = () => {
+        overlay.remove();
+        resolve('cancel');
+      };
+    });
+  }
+
   async function getAccessToken() {
     try {
       const response = await fetch('/api/auth/session', { credentials: 'include', cache: 'no-store' });
@@ -888,18 +1031,32 @@
     }
   }
 
-  async function fetchRecentImages(token, maxPages = 8) {
-    let cursor = '';
-    const limit = 100;
-    
-    for (let page = 0; page < maxPages; page++) {
-      try {
+  async function resolveHighResUrls(requiredFileIds) {
+    let missing = requiredFileIds.filter(id => id && !hiResUrlMap.has(id));
+    if (missing.length === 0) return;
+
+    if (hasFetchedAllHistory) return;
+    if (isFetchingHistory) {
+      while (isFetchingHistory) {
+        await sleep(100);
+      }
+      return;
+    }
+
+    isFetchingHistory = true;
+    try {
+      const token = accessToken || await getAccessToken();
+      if (!token) return;
+
+      const limit = 100;
+      while (missing.length > 0 && !hasFetchedAllHistory) {
         const url = new URL('/backend-api/my/recent/image_gen', window.location.origin);
         url.searchParams.set('limit', String(limit));
-        if (cursor) {
-          url.searchParams.set('after', cursor);
+        if (lastFetchedCursor) {
+          url.searchParams.set('after', lastFetchedCursor);
         }
-        
+
+        console.log(`[ChatGPT Bulk DL] Resolving missing URLs. Next page. Cursor: ${lastFetchedCursor || 'start'}`);
         const response = await fetch(url.href, {
           credentials: 'include',
           cache: 'no-store',
@@ -907,15 +1064,19 @@
             'Authorization': `Bearer ${token}`
           }
         });
-        
+
         if (!response.ok) {
-          console.error(`[ChatGPT Bulk DL] Failed to fetch page ${page}:`, response.status);
+          console.error(`[ChatGPT Bulk DL] API error during resolution:`, response.status);
           break;
         }
-        
+
         const data = await response.json();
         const items = data.items || [];
-        
+        if (items.length === 0) {
+          hasFetchedAllHistory = true;
+          break;
+        }
+
         for (const item of items) {
           const fileId = extractFileIdFromItem(item);
           const sourceUrl = item.url || item.encodings?.source?.path || item.encodings?.source_wm?.path;
@@ -923,13 +1084,78 @@
             hiResUrlMap.set(fileId, sourceUrl);
           }
         }
-        
-        cursor = data.cursor || '';
-        if (!cursor || items.length === 0) break;
-      } catch (err) {
-        console.error('[ChatGPT Bulk DL] Error fetching recent images:', err);
-        break;
+
+        lastFetchedCursor = data.cursor || '';
+        if (!lastFetchedCursor) {
+          hasFetchedAllHistory = true;
+        }
+
+        // Re-evaluate missing
+        missing = requiredFileIds.filter(id => id && !hiResUrlMap.has(id));
+
+        await sleep(150);
       }
+    } catch (err) {
+      console.error('[ChatGPT Bulk DL] Error during resolution:', err);
+    } finally {
+      isFetchingHistory = false;
+    }
+  }
+
+  async function fetchRecentImages(token, maxPages = 8) {
+    if (hasFetchedAllHistory) return;
+    if (isFetchingHistory) return;
+
+    isFetchingHistory = true;
+    try {
+      const limit = 100;
+      for (let page = 0; page < maxPages; page++) {
+        const url = new URL('/backend-api/my/recent/image_gen', window.location.origin);
+        url.searchParams.set('limit', String(limit));
+        if (lastFetchedCursor) {
+          url.searchParams.set('after', lastFetchedCursor);
+        }
+
+        const response = await fetch(url.href, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+
+        if (!response.ok) {
+          console.error(`[ChatGPT Bulk DL] Failed to fetch page ${page}:`, response.status);
+          break;
+        }
+
+        const data = await response.json();
+        const items = data.items || [];
+        if (items.length === 0) {
+          hasFetchedAllHistory = true;
+          break;
+        }
+
+        for (const item of items) {
+          const fileId = extractFileIdFromItem(item);
+          const sourceUrl = item.url || item.encodings?.source?.path || item.encodings?.source_wm?.path;
+          if (fileId && sourceUrl) {
+            hiResUrlMap.set(fileId, sourceUrl);
+          }
+        }
+
+        lastFetchedCursor = data.cursor || '';
+        if (!lastFetchedCursor) {
+          hasFetchedAllHistory = true;
+          break;
+        }
+        
+        await sleep(150);
+      }
+    } catch (err) {
+      console.error('[ChatGPT Bulk DL] Error fetching recent images:', err);
+    } finally {
+      isFetchingHistory = false;
     }
   }
 
@@ -951,27 +1177,6 @@
   }
 
   // ===== Widget and Cover Overlay logic =====
-
-  function getSelectedItems() {
-    if (firstIndex === -1) return [];
-
-    const startLoopIndex = (secondIndex === -1) ? firstIndex : Math.max(firstIndex, secondIndex);
-    const endLoopIndex = (secondIndex === -1) ? 0 : Math.min(firstIndex, secondIndex);
-
-    const items = [];
-    for (let i = startLoopIndex; i >= endLoopIndex; i--) {
-      const img = galleryImages[i];
-      if (!img) continue;
-      const fullUrl = getFullResUrl(img);
-      if (fullUrl && !fullUrl.startsWith('data:')) {
-        items.push({
-          url: fullUrl,
-          domIndex: i
-        });
-      }
-    }
-    return items;
-  }
 
   function createWidget() {
     if (widgetEl) return;
@@ -1014,6 +1219,7 @@
           dlState.isCompleted = false;
           dlState.completed = state.completed;
           dlState.total = state.total;
+          dlState.failed = state.items ? state.items.filter(item => item.status === 'failed').length : 0;
           
           selectionMode = true;
           // Apply cgpt-selecting class to all overlays
@@ -1026,6 +1232,7 @@
           dlState.isCompleted = true;
           dlState.completed = state.total;
           dlState.total = state.total;
+          dlState.failed = state.items ? state.items.filter(item => item.status === 'failed').length : 0;
           
           selectionMode = true;
           // Apply cgpt-selecting class to all overlays
@@ -1082,22 +1289,60 @@
 
       updateWidgetProgress();
     } else if (dlState.isCompleted) {
-      statusEl.textContent = 'Done';
-      statusEl.style.background = 'rgba(16, 185, 129, 0.2)';
-      statusEl.style.color = '#34d399';
+      if (dlState.failed > 0) {
+        statusEl.textContent = `${dlState.failed} Failed`;
+        statusEl.style.background = 'rgba(239, 68, 68, 0.2)'; // red
+        statusEl.style.color = '#f87171';
 
-      progressEl.classList.remove('cgpt-visible');
+        progressEl.classList.remove('cgpt-visible');
 
-      const doneBtn = document.createElement('button');
-      doneBtn.className = 'cgpt-w-btn cgpt-w-btn-success';
-      doneBtn.innerHTML = `
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="20 6 9 17 4 12"></polyline>
-        </svg>
-        Done
-      `;
-      doneBtn.onclick = onDoneClicked;
-      bodyEl.appendChild(doneBtn);
+        const row = document.createElement('div');
+        row.className = 'cgpt-widget-body-row';
+
+        const retryBtn = document.createElement('button');
+        retryBtn.className = 'cgpt-w-btn';
+        retryBtn.style.background = 'linear-gradient(135deg, #f59e0b, #d97706)'; // amber gradient
+        retryBtn.style.color = 'white';
+        retryBtn.style.flex = '1';
+        retryBtn.innerHTML = `
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px;">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+          </svg>
+          Retry ${dlState.failed}
+        `;
+        retryBtn.onclick = () => {
+          chrome.runtime.sendMessage({ type: 'RETRY_FAILED_DOWNLOADS' });
+          dlState.isDownloading = true;
+          dlState.isCompleted = false;
+          updateWidgetUI();
+        };
+
+        const doneBtn = document.createElement('button');
+        doneBtn.className = 'cgpt-w-btn cgpt-w-btn-secondary cgpt-w-btn-compact-cancel';
+        doneBtn.textContent = 'Done';
+        doneBtn.onclick = onDoneClicked;
+
+        row.appendChild(retryBtn);
+        row.appendChild(doneBtn);
+        bodyEl.appendChild(row);
+      } else {
+        statusEl.textContent = 'Done';
+        statusEl.style.background = 'rgba(16, 185, 129, 0.2)';
+        statusEl.style.color = '#34d399';
+
+        progressEl.classList.remove('cgpt-visible');
+
+        const doneBtn = document.createElement('button');
+        doneBtn.className = 'cgpt-w-btn cgpt-w-btn-success';
+        doneBtn.innerHTML = `
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"></polyline>
+          </svg>
+          Done
+        `;
+        doneBtn.onclick = onDoneClicked;
+        bodyEl.appendChild(doneBtn);
+      }
     } else if (selectionMode) {
       statusEl.textContent = 'Selecting';
       statusEl.style.background = 'rgba(139, 92, 246, 0.2)';
@@ -1186,18 +1431,59 @@
     }
   }
 
+  function updateWidgetStatusText(text) {
+    if (!widgetEl) return;
+    const statusEl = document.getElementById('cgpt-w-status');
+    if (statusEl) {
+      statusEl.textContent = text;
+      statusEl.style.background = 'rgba(251, 191, 36, 0.2)'; // amber/yellow
+      statusEl.style.color = '#fbbf24';
+    }
+  }
+
   async function startBulkDownload() {
-    const selectedItems = getSelectedItems();
+    let selectedItems = getSelectedItems();
     if (selectedItems.length === 0) return;
+
+    updateWidgetStatusText('Resolving...');
+
+    const fileIds = selectedItems.map(item => getFileId(item.url)).filter(id => id);
+    if (fileIds.length > 0) {
+      await resolveHighResUrls(fileIds);
+    }
+
+    selectedItems = getSelectedItems();
+    updateWidgetUI();
+
+    const duplicates = await checkAlreadyDownloaded(selectedItems);
+    if (duplicates.length > 0) {
+      const choice = await showDuplicateConfirmModal(duplicates.length, selectedItems.length);
+      if (choice === 'cancel') {
+        updateWidgetUI();
+        return;
+      } else if (choice === 'skip') {
+        const dupIds = new Set(duplicates.map(d => getFileId(d.url)));
+        selectedItems = selectedItems.filter(item => !dupIds.has(getFileId(item.url)));
+        if (selectedItems.length === 0) {
+          alert('All selected images were already downloaded and skipped.');
+          updateWidgetUI();
+          return;
+        }
+      }
+    }
+
+    const token = accessToken || await getAccessToken();
 
     chrome.runtime.sendMessage({
       type: 'START_BULK_DOWNLOAD',
-      items: selectedItems
+      items: selectedItems,
+      token: token
     });
 
     dlState.isDownloading = true;
     dlState.completed = 0;
     dlState.total = selectedItems.length;
+    dlState.failed = 0;
 
     updateWidgetUI();
     createCovers(selectedItems);
@@ -1212,12 +1498,17 @@
       const ov = overlayMap.get(img);
       if (!ov) return;
 
-      let cover = ov.querySelector('.cgpt-bdl-cover');
+      let cover = coverMap.get(idx);
       if (!cover) {
-        cover = document.createElement('div');
-        cover.className = 'cgpt-bdl-cover cgpt-bdl-cover-queued';
-        cover.innerHTML = `<span class="cgpt-bdl-cover-text">Queued</span>`;
-        ov.appendChild(cover);
+        cover = ov.querySelector('.cgpt-bdl-cover');
+        if (!cover) {
+          cover = document.createElement('div');
+          cover.className = 'cgpt-bdl-cover cgpt-bdl-cover-queued';
+          cover.dataset.status = 'queued';
+          cover.innerHTML = `<span class="cgpt-bdl-cover-text">Queued</span>`;
+          ov.appendChild(cover);
+        }
+        coverMap.set(idx, cover);
       }
     });
   }
@@ -1232,12 +1523,19 @@
       const ov = overlayMap.get(img);
       if (!ov) return;
 
-      let cover = ov.querySelector('.cgpt-bdl-cover');
+      let cover = coverMap.get(item.domIndex);
       if (!cover) {
-        cover = document.createElement('div');
-        cover.className = 'cgpt-bdl-cover';
-        ov.appendChild(cover);
+        cover = ov.querySelector('.cgpt-bdl-cover');
+        if (!cover) {
+          cover = document.createElement('div');
+          cover.className = 'cgpt-bdl-cover';
+          ov.appendChild(cover);
+        }
+        coverMap.set(item.domIndex, cover);
       }
+
+      if (cover.dataset.status === item.status) return; // Skip DOM update if status is unchanged
+      cover.dataset.status = item.status;
 
       cover.className = 'cgpt-bdl-cover';
 
@@ -1264,6 +1562,52 @@
     overlayMap.forEach(ov => {
       ov.querySelector('.cgpt-bdl-cover')?.remove();
     });
+    coverMap.clear();
+  }
+
+  async function resolveSelectedItemsAndSendResponse(sendResponse) {
+    try {
+      let items = getSelectedItems();
+      const fileIds = items.map(item => getFileId(item.url)).filter(id => id);
+
+      if (fileIds.length > 0) {
+        updateWidgetStatusText('Resolving...');
+        await resolveHighResUrls(fileIds);
+      }
+
+      items = getSelectedItems();
+      updateWidgetUI();
+
+      const duplicates = await checkAlreadyDownloaded(items);
+      if (duplicates.length > 0) {
+        const choice = await showDuplicateConfirmModal(duplicates.length, items.length);
+        if (choice === 'cancel') {
+          sendResponse({ cancelled: true });
+          updateWidgetUI();
+          return;
+        } else if (choice === 'skip') {
+          const dupIds = new Set(duplicates.map(d => getFileId(d.url)));
+          items = items.filter(item => !dupIds.has(getFileId(item.url)));
+          if (items.length === 0) {
+            alert('All selected images were already downloaded and skipped.');
+            sendResponse({ cancelled: true });
+            updateWidgetUI();
+            return;
+          }
+        }
+      }
+
+      const token = accessToken || await getAccessToken();
+
+      sendResponse({
+        urls: items.map(item => item.url),
+        items: items,
+        token: token
+      });
+    } catch (err) {
+      console.error('[content] resolve error', err);
+      sendResponse({ error: err.message });
+    }
   }
 
   // ===== Message handler =====
@@ -1286,10 +1630,7 @@
           updateWidgetUI();
           break;
         case 'GET_SELECTED_URLS':
-          sendResponse({
-            urls: getSelectedUrls(),
-            items: getSelectedItems()
-          });
+          resolveSelectedItemsAndSendResponse(sendResponse);
           break;
         case 'DOWNLOAD_PROGRESS':
           if (!msg.isDownloading) break;
@@ -1297,6 +1638,7 @@
           dlState.isCompleted = false;
           dlState.completed = msg.completed;
           dlState.total = msg.total;
+          dlState.failed = msg.items ? msg.items.filter(item => item.status === 'failed').length : 0;
           updateWidgetUI();
           updateImageCovers(msg.items);
           break;
@@ -1305,7 +1647,9 @@
           dlState.isCompleted = true;
           dlState.completed = msg.total;
           dlState.total = msg.total;
+          dlState.failed = msg.items ? msg.items.filter(item => item.status === 'failed').length : 0;
           updateWidgetUI();
+          if (msg.items) updateImageCovers(msg.items);
           break;
         case 'DOWNLOAD_STOPPED':
           dlState.isDownloading = false;
