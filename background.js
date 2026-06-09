@@ -15,7 +15,7 @@ let downloadState = {
 let downloadQueue = [];
 let activeDownloads = new Map(); // downloadId -> item
 let activeCount = 0; // Tracks active downloads synchronously to enforce concurrency cap
-const CONCURRENCY_LIMIT = 5;
+const CONCURRENCY_LIMIT = 6;
 
 // ===== Message handler =====
 
