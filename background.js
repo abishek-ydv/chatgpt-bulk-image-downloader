@@ -1,0 +1,223 @@
+/* =====================================================
+   background.js – ChatGPT Bulk Image Downloader
+   Service worker handling concurrent image downloads
+   ===================================================== */
+
+let downloadState = {
+  isDownloading: false,
+  justFinished: false,
+  total: 0,
+  completed: 0,
+  currentFile: '',
+  items: [] // array of { url, domIndex, status: 'queued'|'downloading'|'completed'|'failed' }
+};
+
+let downloadQueue = [];
+let activeDownloads = new Map(); // downloadId -> item
+const CONCURRENCY_LIMIT = 5;
+
+// ===== Message handler =====
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  switch (msg.type) {
+
+    case 'GET_DOWNLOAD_STATE':
+      sendResponse(downloadState);
+      return true;
+
+    case 'START_BULK_DOWNLOAD':
+      // Support both legacy msg.urls (fallback) and new msg.items with domIndex
+      const itemsToDownload = msg.items || (msg.urls || []).map((url, idx) => ({ url, domIndex: -1 }));
+      startConcurrentDownload(itemsToDownload);
+      sendResponse({ success: true });
+      return true;
+
+    case 'STOP_BULK_DOWNLOAD':
+      stopDownload();
+      sendResponse({ success: true });
+      return true;
+
+    case 'CLEAR_FINISHED':
+      downloadState.justFinished = false;
+      sendResponse({ ok: true });
+      return true;
+
+    default:
+      return false;
+  }
+});
+
+// ===== Concurrent download queue engine =====
+
+function startConcurrentDownload(items) {
+  downloadState = {
+    isDownloading: true,
+    justFinished: false,
+    total: items.length,
+    completed: 0,
+    currentFile: '',
+    items: items.map((item, idx) => ({
+      url: item.url,
+      domIndex: item.domIndex,
+      status: 'queued',
+      index: idx
+    }))
+  };
+
+  downloadQueue = [...downloadState.items];
+  activeDownloads.clear();
+
+  processNext();
+}
+
+function processNext() {
+  if (!downloadState.isDownloading) return;
+
+  // Fill active downloads up to concurrency limit
+  while (activeDownloads.size < CONCURRENCY_LIMIT && downloadQueue.length > 0) {
+    const item = downloadQueue.shift();
+    item.status = 'downloading';
+
+    const num = String(item.index + 1).padStart(4, '0');
+    const ext = guessExtension(item.url);
+    const filename = `ChatGPT_Images/Image_${num}.${ext}`;
+    
+    downloadState.currentFile = filename;
+
+    chrome.downloads.download({
+      url: item.url,
+      filename: filename,
+      conflictAction: 'uniquify',
+      saveAs: false
+    }, (downloadId) => {
+      if (chrome.runtime.lastError) {
+        console.error(`[bg] download failed synchronously for ${filename}:`, chrome.runtime.lastError.message);
+        item.status = 'failed';
+        downloadState.completed++;
+        notifyProgress();
+        processNext();
+      } else {
+        activeDownloads.set(downloadId, item);
+        notifyProgress();
+      }
+    });
+  }
+
+  // If queue is completely empty and no downloads are currently active, finish up
+  if (activeDownloads.size === 0 && downloadQueue.length === 0) {
+    finishDownload();
+  }
+}
+
+function finishDownload() {
+  downloadState.isDownloading = false;
+  downloadState.justFinished = true;
+
+  // Broadcast completion to popup
+  chrome.runtime.sendMessage({
+    type: 'DOWNLOAD_COMPLETE',
+    total: downloadState.total
+  }).catch(() => {});
+
+  // Broadcast completion to all tabs (for the page widget & cover cleanup)
+  chrome.tabs.query({}, (tabs) => {
+    tabs.forEach(tab => {
+      if (tab.id) {
+        chrome.tabs.sendMessage(tab.id, {
+          type: 'DOWNLOAD_COMPLETE',
+          total: downloadState.total
+        }).catch(() => {});
+      }
+    });
+  });
+}
+
+function stopDownload() {
+  if (!downloadState.isDownloading) return;
+
+  downloadState.isDownloading = false;
+  downloadQueue = [];
+
+  // Cancel any ongoing downloads in Chrome
+  for (const downloadId of activeDownloads.keys()) {
+    chrome.downloads.cancel(downloadId).catch(() => {});
+  }
+  activeDownloads.clear();
+
+  // Mark remaining items as failed
+  downloadState.items.forEach(item => {
+    if (item.status === 'queued' || item.status === 'downloading') {
+      item.status = 'failed';
+    }
+  });
+
+  notifyProgress();
+
+  // Broadcast stop to popup
+  chrome.runtime.sendMessage({ type: 'DOWNLOAD_STOPPED' }).catch(() => {});
+
+  // Broadcast stop to all tabs
+  chrome.tabs.query({}, (tabs) => {
+    tabs.forEach(tab => {
+      if (tab.id) {
+        chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_STOPPED' }).catch(() => {});
+      }
+    });
+  });
+}
+
+// Listen for browser download updates
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!activeDownloads.has(delta.id)) return;
+  const item = activeDownloads.get(delta.id);
+
+  if (delta.state?.current === 'complete') {
+    item.status = 'completed';
+    activeDownloads.delete(delta.id);
+    downloadState.completed++;
+    notifyProgress();
+    processNext();
+  } else if (delta.state?.current === 'interrupted') {
+    item.status = 'failed';
+    activeDownloads.delete(delta.id);
+    downloadState.completed++;
+    notifyProgress();
+    processNext();
+  }
+});
+
+function notifyProgress() {
+  const payload = {
+    type: 'DOWNLOAD_PROGRESS',
+    completed: downloadState.completed,
+    total: downloadState.total,
+    currentFile: downloadState.currentFile,
+    items: downloadState.items
+  };
+
+  // Notify popup
+  chrome.runtime.sendMessage(payload).catch(() => {});
+
+  // Notify all tabs
+  chrome.tabs.query({}, (tabs) => {
+    tabs.forEach(tab => {
+      if (tab.id) {
+        chrome.tabs.sendMessage(tab.id, payload).catch(() => {});
+      }
+    });
+  });
+}
+
+// ===== Utilities =====
+
+function guessExtension(url) {
+  try {
+    const u = new URL(url);
+    const id = u.searchParams.get('id') || '';
+    if (url.includes('.webp')) return 'webp';
+    if (url.includes('.jpg') || url.includes('.jpeg')) return 'jpg';
+    return 'png';
+  } catch {
+    return 'png';
+  }
+}

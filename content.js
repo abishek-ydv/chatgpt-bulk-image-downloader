@@ -1,0 +1,1166 @@
+/* =====================================================
+   content.js – ChatGPT Bulk Image Downloader
+   Injected into chatgpt.com/images*
+   ===================================================== */
+(() => {
+  'use strict';
+
+  // Guard: prevent double-injection
+  if (window.__cgptBulkDLInjected) return;
+  window.__cgptBulkDLInjected = true;
+
+  // ===== State =====
+  let selectionMode  = false;
+  let firstIndex     = -1;   // "Start" image index
+  let secondIndex    = -1;   // "End" image index
+  let galleryImages  = [];   // Array of <img> elements
+  let overlayMap     = new Map(); // img → overlay element
+  let observer       = null;
+  let hiResUrlMap    = new Map(); // fileId -> high-resolution URL cache
+  let dlState        = { isDownloading: false, completed: 0, total: 0 };
+  let widgetEl       = null;
+
+  const P = 'cgpt-bdl'; // class prefix for isolation
+
+  // ===== Style injection =====
+  const STYLE_ID = P + '-styles';
+
+  function injectStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const s = document.createElement('style');
+    s.id = STYLE_ID;
+    s.textContent = `
+      /* ---- Overlay base ---- */
+      .${P}-ov {
+        position: absolute !important;
+        inset: 0 !important;
+        z-index: 99999 !important;
+        cursor: pointer !important;
+        display: flex !important;
+        align-items: flex-start !important;
+        justify-content: flex-start !important;
+        padding: 8px !important;
+        border-radius: inherit !important;
+        transition: background .2s ease, box-shadow .2s ease !important;
+        box-sizing: border-box !important;
+        pointer-events: auto !important;
+        animation: ${P}-in .25s ease-out !important;
+      }
+      .${P}-ov:hover {
+        background: rgba(139,92,246,.18) !important;
+      }
+
+      /* ---- Badge (checkbox circle) ---- */
+      .${P}-bg {
+        width: 28px !important;
+        height: 28px !important;
+        border-radius: 50% !important;
+        border: 2.5px solid rgba(255,255,255,.8) !important;
+        background: rgba(0,0,0,.45) !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        font-size: 12px !important;
+        font-weight: 800 !important;
+        color: white !important;
+        font-family: system-ui, -apple-system, sans-serif !important;
+        backdrop-filter: blur(4px) !important;
+        -webkit-backdrop-filter: blur(4px) !important;
+        transition: all .25s cubic-bezier(.4,0,.2,1) !important;
+        box-shadow: 0 2px 8px rgba(0,0,0,.35) !important;
+        flex-shrink: 0 !important;
+        line-height: 1 !important;
+        user-select: none !important;
+      }
+
+      /* ---- Start marker ---- */
+      .${P}-start {
+        background: rgba(16,185,129,.2) !important;
+        box-shadow: inset 0 0 0 3px rgba(16,185,129,.85) !important;
+      }
+      .${P}-start:hover { background: rgba(16,185,129,.3) !important; }
+      .${P}-start .${P}-bg {
+        background: #10b981 !important;
+        border-color: #10b981 !important;
+        transform: scale(1.1) !important;
+      }
+
+      /* ---- End marker ---- */
+      .${P}-end {
+        background: rgba(59,130,246,.2) !important;
+        box-shadow: inset 0 0 0 3px rgba(59,130,246,.85) !important;
+      }
+      .${P}-end:hover { background: rgba(59,130,246,.3) !important; }
+      .${P}-end .${P}-bg {
+        background: #3b82f6 !important;
+        border-color: #3b82f6 !important;
+        transform: scale(1.1) !important;
+      }
+
+      /* ---- In-range ---- */
+      .${P}-range {
+        background: rgba(139,92,246,.12) !important;
+        box-shadow: inset 0 0 0 2px rgba(139,92,246,.55) !important;
+      }
+      .${P}-range:hover { background: rgba(139,92,246,.22) !important; }
+      .${P}-range .${P}-bg {
+        background: rgba(139,92,246,.85) !important;
+        border-color: rgba(139,92,246,.85) !important;
+      }
+
+      /* ---- Label under badge ---- */
+      .${P}-label {
+        position: absolute !important;
+        bottom: 8px !important;
+        left: 8px !important;
+        font-size: 11px !important;
+        font-weight: 700 !important;
+        color: white !important;
+        background: rgba(0,0,0,.55) !important;
+        padding: 2px 8px !important;
+        border-radius: 6px !important;
+        backdrop-filter: blur(4px) !important;
+        -webkit-backdrop-filter: blur(4px) !important;
+        font-family: system-ui, -apple-system, sans-serif !important;
+        user-select: none !important;
+        pointer-events: none !important;
+      }
+
+      @keyframes ${P}-in {
+        from { opacity: 0; }
+        to   { opacity: 1; }
+      }
+
+      /* ---- Covers (Queued / Downloading / Saved) ---- */
+      .cgpt-bdl-cover {
+        position: absolute !important;
+        inset: 0 !important;
+        background: rgba(0,0,0,0.6) !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        justify-content: center !important;
+        color: white !important;
+        font-weight: 700 !important;
+        font-size: 13px !important;
+        font-family: system-ui, sans-serif !important;
+        pointer-events: none !important;
+        z-index: 1000 !important;
+        transition: all 0.2s ease !important;
+        border-radius: inherit !important;
+        box-sizing: border-box !important;
+      }
+      .cgpt-bdl-cover-queued {
+        background: rgba(15, 15, 20, 0.7) !important;
+        color: rgba(255,255,255,0.7) !important;
+      }
+      .cgpt-bdl-cover-downloading {
+        background: rgba(59, 130, 246, 0.6) !important; /* blue overlay */
+        color: white !important;
+        animation: cgpt-pulse-animation 1.5s infinite alternate !important;
+      }
+      .cgpt-bdl-cover-completed {
+        background: rgba(16, 185, 129, 0.65) !important; /* green overlay */
+        color: white !important;
+      }
+      .cgpt-bdl-cover-failed {
+        background: rgba(239, 68, 68, 0.65) !important; /* red overlay */
+        color: white !important;
+      }
+      .cgpt-bdl-cover-text {
+        font-size: 12px !important;
+        letter-spacing: 0.5px !important;
+        text-transform: uppercase !important;
+        text-shadow: 0 1px 4px rgba(0,0,0,0.5) !important;
+      }
+      .cgpt-spinner {
+        width: 20px !important;
+        height: 20px !important;
+        border: 2.5px solid rgba(255,255,255,0.3) !important;
+        border-top-color: white !important;
+        border-radius: 50% !important;
+        animation: cgpt-spin-animation 0.8s linear infinite !important;
+        margin-bottom: 6px !important;
+      }
+      @keyframes cgpt-spin-animation {
+        to { transform: rotate(360deg); }
+      }
+      @keyframes cgpt-pulse-animation {
+        from { opacity: 0.8; }
+        to { opacity: 0.95; }
+      }
+
+      /* ---- Page Widget Floating Controls ---- */
+      .cgpt-widget {
+        position: fixed !important;
+        bottom: 24px !important;
+        right: 24px !important;
+        z-index: 999999 !important;
+        background: rgba(20, 20, 25, 0.85) !important;
+        backdrop-filter: blur(16px) !important;
+        -webkit-backdrop-filter: blur(16px) !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 16px !important;
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5) !important;
+        padding: 16px !important;
+        width: 270px !important;
+        font-family: system-ui, -apple-system, sans-serif !important;
+        color: white !important;
+        box-sizing: border-box !important;
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 12px !important;
+        transition: transform 0.3s ease, opacity 0.3s ease !important;
+        user-select: none !important;
+      }
+      .cgpt-widget-header {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+        padding-bottom: 8px !important;
+      }
+      .cgpt-widget-title {
+        font-size: 13.5px !important;
+        font-weight: 700 !important;
+        letter-spacing: 0.3px !important;
+        background: linear-gradient(135deg, #a78bfa, #818cf8) !important;
+        -webkit-background-clip: text !important;
+        -webkit-text-fill-color: transparent !important;
+      }
+      .cgpt-widget-status {
+        font-size: 10px !important;
+        font-weight: 700 !important;
+        background: rgba(255, 255, 255, 0.06) !important;
+        padding: 2px 8px !important;
+        border-radius: 20px !important;
+        color: #a1a1aa !important;
+        text-transform: uppercase !important;
+        letter-spacing: 0.5px !important;
+      }
+      .cgpt-widget-body {
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 8px !important;
+      }
+      .cgpt-w-btn {
+        width: 100% !important;
+        padding: 10px 14px !important;
+        border-radius: 10px !important;
+        border: none !important;
+        font-weight: 600 !important;
+        font-size: 12.5px !important;
+        cursor: pointer !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        gap: 8px !important;
+        transition: all 0.2s ease !important;
+        box-sizing: border-box !important;
+        font-family: inherit !important;
+      }
+      .cgpt-w-btn-primary {
+        background: linear-gradient(135deg, #8b5cf6, #6366f1) !important;
+        color: white !important;
+        box-shadow: 0 4px 12px rgba(139, 92, 246, 0.25) !important;
+      }
+      .cgpt-w-btn-primary:hover {
+        background: linear-gradient(135deg, #7c3ded, #4f46e5) !important;
+        transform: translateY(-1px) !important;
+      }
+      .cgpt-w-btn-success {
+        background: linear-gradient(135deg, #10b981, #059669) !important;
+        color: white !important;
+        box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25) !important;
+      }
+      .cgpt-w-btn-success:hover {
+        background: linear-gradient(135deg, #059669, #047857) !important;
+        transform: translateY(-1px) !important;
+      }
+      .cgpt-w-btn-danger {
+        background: rgba(239, 68, 68, 0.1) !important;
+        color: #f87171 !important;
+        border: 1px solid rgba(239, 68, 68, 0.2) !important;
+      }
+      .cgpt-w-btn-danger:hover {
+        background: rgba(239, 68, 68, 0.2) !important;
+        border-color: rgba(239, 68, 68, 0.35) !important;
+      }
+      .cgpt-w-btn-secondary {
+        background: rgba(255, 255, 255, 0.05) !important;
+        color: #e4e4e7 !important;
+        border: 1px solid rgba(255, 255, 255, 0.08) !important;
+      }
+      .cgpt-w-btn-secondary:hover {
+        background: rgba(255, 255, 255, 0.12) !important;
+      }
+      .cgpt-widget-progress {
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 6px !important;
+        margin-top: 4px !important;
+      }
+      .cgpt-w-progress-info {
+        display: flex !important;
+        justify-content: space-between !important;
+        font-size: 11px !important;
+        color: #a1a1aa !important;
+        font-weight: 500 !important;
+      }
+      .cgpt-w-progress-track {
+        height: 5px !important;
+        background: rgba(255, 255, 255, 0.08) !important;
+        border-radius: 3px !important;
+        overflow: hidden !important;
+      }
+      .cgpt-w-progress-fill {
+        height: 100% !important;
+        width: 0% !important;
+        background: linear-gradient(90deg, #8b5cf6, #3b82f6) !important;
+        border-radius: 3px !important;
+        transition: width 0.2s ease !important;
+      }
+      .cgpt-w-instructions {
+        font-size: 12px !important;
+        color: #a1a1aa !important;
+        line-height: 1.6 !important;
+        margin: 4px 0 !important;
+        text-align: center !important;
+      }
+    `;
+    document.head.appendChild(s);
+  }
+
+  function removeStyles() {
+    document.getElementById(STYLE_ID)?.remove();
+  }
+
+  // ===== Image discovery =====
+  // The ChatGPT images page loads images dynamically. We look for <img>
+  // elements whose src contains the estuary content endpoint, or
+  // common ChatGPT image CDN patterns.
+  function findGalleryImages() {
+    const found = [];
+    document.querySelectorAll('img').forEach(img => {
+      const src = (img.src || img.currentSrc || '').toLowerCase();
+
+      // Skip tiny placeholder / base64 images
+      if (src.startsWith('data:')) return;
+
+      // Match estuary content API or known CDN patterns
+      if (
+        src.includes('/backend-api/estuary/content') ||
+        src.includes('oaiusercontent.com') ||
+        src.includes('openai.com/file') ||
+        src.includes('dalleprodsec')
+      ) {
+        found.push(img);
+        return;
+      }
+
+      // Fallback: images inside the main gallery grid that look like generated
+      // images (large, not icons/avatars). We look for images whose closest
+      // <section> or gallery wrapper contains them.
+      // This catches cases where the CDN host changes.
+    });
+
+    // If no CDN images found, try a broader heuristic: any visible <img> in
+    // the gallery region that is reasonably large.
+    if (found.length === 0) {
+      const mainEl = document.querySelector('main') || document.body;
+      mainEl.querySelectorAll('img').forEach(img => {
+        const src = (img.src || '').toLowerCase();
+        if (src.startsWith('data:')) return;
+        if (src.includes('sprite') || src.includes('avatar') || src.includes('icon')) return;
+        // Must be visible and a certain minimum size
+        const rect = img.getBoundingClientRect();
+        if (rect.width >= 80 && rect.height >= 80) {
+          found.push(img);
+        }
+      });
+    }
+
+    return found;
+  }
+
+  // ===== Overlay management =====
+
+  function getContainer(img) {
+    // Walk up to find a suitable positioned container.
+    // Skip <picture> wrappers.
+    let el = img.parentElement;
+    if (!el) return null;
+    if (el.tagName === 'PICTURE') el = el.parentElement;
+    // If the parent is an inline element (like <a>), go one more level
+    if (el && (el.tagName === 'A' || el.tagName === 'SPAN')) {
+      const grandparent = el.parentElement;
+      // Only go up if grandparent is a block container
+      if (grandparent) {
+        const display = window.getComputedStyle(grandparent).display;
+        if (display !== 'inline') el = grandparent;
+      }
+    }
+    return el;
+  }
+
+  function addOverlay(img, index) {
+    if (overlayMap.has(img)) return;
+
+    const container = getContainer(img);
+    if (!container) return;
+
+    // Ensure relative positioning
+    const pos = window.getComputedStyle(container).position;
+    if (pos === 'static' || pos === '') {
+      container.style.position = 'relative';
+    }
+
+    const ov = document.createElement('div');
+    ov.className = P + '-ov';
+    ov.dataset.idx = String(index);
+
+    const badge = document.createElement('div');
+    badge.className = P + '-bg';
+    ov.appendChild(badge);
+
+    // Click handler
+    ov.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (!dlState.isDownloading) {
+        onImageClick(index);
+      }
+    }, true);
+
+    // Also block mousedown/mouseup to prevent the page from navigating
+    ov.addEventListener('mousedown', (e) => { e.stopPropagation(); }, true);
+    ov.addEventListener('mouseup', (e) => { e.stopPropagation(); }, true);
+
+    container.appendChild(ov);
+    overlayMap.set(img, ov);
+  }
+
+  function removeAllOverlays() {
+    overlayMap.forEach(ov => ov.remove());
+    overlayMap.clear();
+  }
+
+  // ===== Selection logic =====
+
+  function onImageClick(index) {
+    if (firstIndex === -1) {
+      // First click → set Start
+      firstIndex = index;
+    } else if (secondIndex === -1) {
+      if (index === firstIndex) {
+        // Clicked same → deselect
+        firstIndex = -1;
+      } else {
+        // Second click → set End
+        secondIndex = index;
+      }
+    } else {
+      // Both already set → reset, new Start
+      firstIndex = index;
+      secondIndex = -1;
+    }
+
+    refreshVisuals();
+    broadcastState();
+  }
+
+  function getRange() {
+    if (firstIndex === -1) return { start: -1, end: -1, count: 0 };
+
+    if (secondIndex === -1) {
+      // Only Start selected → download from the top (index 0) down to Start
+      // because newest images are at the top and the user picks Start
+      // somewhere below, meaning "everything above this"
+      return {
+        start: 0,
+        end: firstIndex,
+        count: firstIndex + 1
+      };
+    }
+
+    const lo = Math.min(firstIndex, secondIndex);
+    const hi = Math.max(firstIndex, secondIndex);
+    return { start: lo, end: hi, count: hi - lo + 1 };
+  }
+
+  function refreshVisuals() {
+    const range = getRange();
+
+    overlayMap.forEach((ov) => {
+      const idx = parseInt(ov.dataset.idx, 10);
+      const badge = ov.querySelector('.' + P + '-bg');
+
+      // Remove all state classes
+      ov.classList.remove(P + '-start', P + '-end', P + '-range');
+      // Remove label if any
+      const oldLabel = ov.querySelector('.' + P + '-label');
+      if (oldLabel) oldLabel.remove();
+
+      if (firstIndex !== -1 && secondIndex === -1) {
+        // Only one clicked -> it is START
+        if (idx === firstIndex) {
+          ov.classList.add(P + '-start');
+          badge.textContent = 'S';
+          appendLabel(ov, 'START');
+        } else if (idx >= range.start && idx <= range.end) {
+          ov.classList.add(P + '-range');
+          badge.textContent = '✓';
+        } else {
+          badge.textContent = '';
+        }
+      } else if (firstIndex !== -1 && secondIndex !== -1) {
+        // Both clicked -> larger index is START, smaller index is END
+        const startIdx = Math.max(firstIndex, secondIndex);
+        const endIdx = Math.min(firstIndex, secondIndex);
+
+        if (idx === startIdx) {
+          ov.classList.add(P + '-start');
+          badge.textContent = 'S';
+          appendLabel(ov, 'START');
+        } else if (idx === endIdx) {
+          ov.classList.add(P + '-end');
+          badge.textContent = 'E';
+          appendLabel(ov, 'END');
+        } else if (idx > endIdx && idx < startIdx) {
+          ov.classList.add(P + '-range');
+          badge.textContent = '✓';
+        } else {
+          badge.textContent = '';
+        }
+      } else {
+        badge.textContent = '';
+      }
+    });
+  }
+
+  function appendLabel(ov, text) {
+    const label = document.createElement('div');
+    label.className = P + '-label';
+    label.textContent = text;
+    ov.appendChild(label);
+  }
+
+  // ===== State helpers =====
+
+  function getState() {
+    const total = selectionMode ? galleryImages.length : findGalleryImages().length;
+    const range = getRange();
+    return {
+      selectionMode,
+      totalImages: total,
+      selectedCount: range.count,
+      firstIndex,
+      secondIndex
+    };
+  }
+
+  function broadcastState() {
+    chrome.runtime.sendMessage({
+      type: 'STATE_UPDATED',
+      state: getState()
+    }).catch(() => {}); // popup might be closed
+  }
+
+  // ===== Enter / Exit selection =====
+
+  function enterSelection() {
+    selectionMode = true;
+    firstIndex = -1;
+    secondIndex = -1;
+
+    injectStyles();
+    galleryImages = findGalleryImages();
+    galleryImages.forEach((img, i) => addOverlay(img, i));
+    startObserver();
+
+    // Fetch high-resolution image mappings in background
+    getAccessToken().then(token => {
+      if (token) {
+        fetchRecentImages(token);
+      }
+    });
+
+    return getState();
+  }
+
+  function exitSelection() {
+    selectionMode = false;
+    firstIndex = -1;
+    secondIndex = -1;
+
+    stopObserver();
+    removeAllOverlays();
+    galleryImages = [];
+
+    return getState();
+  }
+
+  // ===== Get URLs of selected images =====
+
+  /**
+   * Extract the full-resolution URL from an <img> element.
+   * ChatGPT uses Next.js Image optimisation which serves thumbnails like:
+   *   /_next/image?url=%2Fbackend-api%2Festuary%2Fcontent%3Fid%3D...&w=384&q=75
+   * We need to unwrap that to the original estuary URL.
+   */
+  function getFullResUrl(img) {
+    let url = img.src || img.currentSrc || '';
+
+    // --- Try API High-Res Cache Map first ---
+    let fileId = getFileId(url);
+    if (!fileId) {
+      const srcset = img.getAttribute('srcset');
+      if (srcset) {
+        const best = pickBestFromSrcset(srcset);
+        if (best) fileId = getFileId(best);
+      }
+    }
+    if (!fileId) {
+      const link = img.closest('a[href]');
+      if (link) fileId = getFileId(link.href);
+    }
+    if (fileId && hiResUrlMap.has(fileId)) {
+      return hiResUrlMap.get(fileId);
+    }
+
+    // --- Strategy 1: Unwrap Next.js /_next/image proxy ---
+    if (url.includes('/_next/image')) {
+      try {
+        const parsed = new URL(url);
+        const original = parsed.searchParams.get('url');
+        if (original) {
+          // original may be relative (e.g. /backend-api/...) or absolute
+          url = original.startsWith('http')
+            ? original
+            : new URL(original, parsed.origin).href;
+        }
+      } catch (e) { /* keep url as-is */ }
+    }
+
+    // --- Strategy 2: Check srcset for the highest resolution ---
+    const srcset = img.getAttribute('srcset');
+    if (srcset) {
+      const best = pickBestFromSrcset(srcset);
+      if (best) {
+        // Also unwrap if the srcset entry is a /_next/image URL
+        if (best.includes('/_next/image')) {
+          try {
+            const p = new URL(best);
+            const o = p.searchParams.get('url');
+            if (o) return o.startsWith('http') ? o : new URL(o, p.origin).href;
+          } catch {}
+        }
+        return best;
+      }
+    }
+
+    // --- Strategy 3: Data attributes ---
+    for (const attr of ['data-src', 'data-full-src', 'data-original']) {
+      const val = img.getAttribute(attr);
+      if (val && !val.startsWith('data:') && val.length > 10) return val;
+    }
+
+    // --- Strategy 4: Parent <a> link ---
+    const link = img.closest('a[href]');
+    if (link) {
+      const href = link.href;
+      if (href.includes('estuary') || href.includes('oaiusercontent')) return href;
+    }
+
+    return url;
+  }
+
+  /** Parse a srcset string and return the URL with the largest width/density. */
+  function pickBestFromSrcset(srcset) {
+    let best = null;
+    let bestSize = 0;
+    srcset.split(',').forEach(entry => {
+      const parts = entry.trim().split(/\s+/);
+      if (parts.length < 1) return;
+      const entryUrl = parts[0];
+      const descriptor = parts[1] || '1x';
+      let size = 1;
+      if (descriptor.endsWith('w')) size = parseInt(descriptor, 10) || 0;
+      else if (descriptor.endsWith('x')) size = (parseFloat(descriptor) || 1) * 10000;
+      if (size > bestSize) { bestSize = size; best = entryUrl; }
+    });
+    return best;
+  }
+
+  function getSelectedItems() {
+    if (firstIndex === -1) return [];
+
+    const startLoopIndex = (secondIndex === -1) ? firstIndex : Math.max(firstIndex, secondIndex);
+    const endLoopIndex = (secondIndex === -1) ? 0 : Math.min(firstIndex, secondIndex);
+
+    const items = [];
+    for (let i = startLoopIndex; i >= endLoopIndex; i--) {
+      const img = galleryImages[i];
+      if (!img) continue;
+      const fullUrl = getFullResUrl(img);
+      if (fullUrl && !fullUrl.startsWith('data:')) {
+        items.push({
+          url: fullUrl,
+          domIndex: i
+        });
+      }
+    }
+    return items;
+  }
+
+  function getSelectedUrls() {
+    return getSelectedItems().map(item => item.url);
+  }
+
+  // ===== Mutation Observer =====
+  // Re-scan for new images when the page lazy-loads more content.
+
+  function startObserver() {
+    if (observer) return;
+    let debounce = null;
+
+    observer = new MutationObserver(() => {
+      if (!selectionMode) return;
+      clearTimeout(debounce);
+      debounce = setTimeout(() => {
+        const current = findGalleryImages();
+        if (current.length !== galleryImages.length) {
+          galleryImages = current;
+          removeAllOverlays();
+          galleryImages.forEach((img, i) => addOverlay(img, i));
+          refreshVisuals();
+          broadcastState();
+        }
+      }, 300);
+    });
+
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  function stopObserver() {
+    if (observer) { observer.disconnect(); observer = null; }
+  }
+
+  // ===== Helper functions for High-Resolution URL Mapping =====
+  function getFileId(url) {
+    if (!url) return '';
+    try {
+      const parsed = new URL(url, window.location.origin);
+      const id = parsed.searchParams.get('id') || '';
+      const match = id.match(/file[_-][a-zA-Z0-9]+/);
+      if (match) return match[0];
+      const pathMatch = url.match(/file[_-][a-zA-Z0-9]+/);
+      if (pathMatch) return pathMatch[0];
+    } catch {
+      const match = url.match(/file[_-][a-zA-Z0-9]+/);
+      if (match) return match[0];
+    }
+    return '';
+  }
+
+  async function getAccessToken() {
+    try {
+      const response = await fetch('/api/auth/session', { credentials: 'include', cache: 'no-store' });
+      if (!response.ok) return null;
+      const session = await response.json();
+      return session.accessToken || session.access_token || null;
+    } catch (err) {
+      console.error('[ChatGPT Bulk DL] Failed to get session token:', err);
+      return null;
+    }
+  }
+
+  async function fetchRecentImages(token, maxPages = 8) {
+    let cursor = '';
+    const limit = 100;
+    
+    for (let page = 0; page < maxPages; page++) {
+      try {
+        const url = new URL('/backend-api/my/recent/image_gen', window.location.origin);
+        url.searchParams.set('limit', String(limit));
+        if (cursor) {
+          url.searchParams.set('after', cursor);
+        }
+        
+        const response = await fetch(url.href, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+        
+        if (!response.ok) {
+          console.error(`[ChatGPT Bulk DL] Failed to fetch page ${page}:`, response.status);
+          break;
+        }
+        
+        const data = await response.json();
+        const items = data.items || [];
+        
+        for (const item of items) {
+          const fileId = extractFileIdFromItem(item);
+          const sourceUrl = item.url || item.encodings?.source?.path || item.encodings?.source_wm?.path;
+          if (fileId && sourceUrl) {
+            hiResUrlMap.set(fileId, sourceUrl);
+          }
+        }
+        
+        cursor = data.cursor || '';
+        if (!cursor || items.length === 0) break;
+      } catch (err) {
+        console.error('[ChatGPT Bulk DL] Error fetching recent images:', err);
+        break;
+      }
+    }
+  }
+
+  function extractFileIdFromItem(item) {
+    if (!item) return '';
+    const ap = item.asset_pointer || item.assetPointer || '';
+    let match = ap.match(/file_[a-zA-Z0-9]+/);
+    if (match) return match[0];
+    
+    const url = item.url || '';
+    match = url.match(/file_[a-zA-Z0-9]+/);
+    if (match) return match[0];
+    
+    const thumb = item.thumbnail || item.encodings?.thumbnail?.path || '';
+    match = thumb.match(/file_[a-zA-Z0-9]+/);
+    if (match) return match[0];
+    
+    return '';
+  }
+
+  // ===== Widget and Cover Overlay logic =====
+
+  function getSelectedItems() {
+    if (firstIndex === -1) return [];
+
+    const startLoopIndex = (secondIndex === -1) ? firstIndex : Math.max(firstIndex, secondIndex);
+    const endLoopIndex = (secondIndex === -1) ? 0 : Math.min(firstIndex, secondIndex);
+
+    const items = [];
+    for (let i = startLoopIndex; i >= endLoopIndex; i--) {
+      const img = galleryImages[i];
+      if (!img) continue;
+      const fullUrl = getFullResUrl(img);
+      if (fullUrl && !fullUrl.startsWith('data:')) {
+        items.push({
+          url: fullUrl,
+          domIndex: i
+        });
+      }
+    }
+    return items;
+  }
+
+  function createWidget() {
+    if (widgetEl) return;
+    if (!window.location.href.includes('chatgpt.com/images')) return;
+
+    injectStyles();
+
+    widgetEl = document.createElement('div');
+    widgetEl.className = 'cgpt-widget';
+    widgetEl.innerHTML = `
+      <div class="cgpt-widget-header">
+        <span class="cgpt-widget-title">Bulk Downloader</span>
+        <span class="cgpt-widget-status" id="cgpt-w-status">Ready</span>
+      </div>
+      <div class="cgpt-widget-body" id="cgpt-w-body"></div>
+      <div class="cgpt-widget-progress" id="cgpt-w-progress" style="display: none;">
+        <div class="cgpt-w-progress-info">
+          <span id="cgpt-w-progress-label">Downloading...</span>
+          <span id="cgpt-w-progress-count">0 / 0</span>
+        </div>
+        <div class="cgpt-w-progress-track">
+          <div class="cgpt-w-progress-fill" id="cgpt-w-progress-fill"></div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(widgetEl);
+    updateWidgetUI();
+
+    // Query active download state from background on load
+    chrome.runtime.sendMessage({ type: 'GET_DOWNLOAD_STATE' }, (state) => {
+      if (state && state.isDownloading) {
+        dlState.isDownloading = true;
+        dlState.completed = state.completed;
+        dlState.total = state.total;
+        
+        // Restore overlays and covers
+        selectionMode = true;
+        galleryImages = findGalleryImages();
+        galleryImages.forEach((img, i) => addOverlay(img, i));
+        createCovers(state.items);
+        updateImageCovers(state.items);
+        updateWidgetUI();
+      }
+    });
+  }
+
+  function updateWidgetUI() {
+    if (!widgetEl) return;
+
+    const bodyEl = document.getElementById('cgpt-w-body');
+    const statusEl = document.getElementById('cgpt-w-status');
+    const progressEl = document.getElementById('cgpt-w-progress');
+
+    if (!bodyEl || !statusEl || !progressEl) return;
+
+    bodyEl.innerHTML = '';
+
+    if (dlState.isDownloading) {
+      statusEl.textContent = 'Downloading';
+      statusEl.style.background = 'rgba(59, 130, 246, 0.2)';
+      statusEl.style.color = '#60a5fa';
+
+      progressEl.style.display = 'flex';
+
+      const stopBtn = document.createElement('button');
+      stopBtn.className = 'cgpt-w-btn cgpt-w-btn-danger';
+      stopBtn.innerHTML = `
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+          <rect x="2" y="2" width="12" height="12" rx="2"/>
+        </svg>
+        Stop Download
+      `;
+      stopBtn.onclick = () => {
+        chrome.runtime.sendMessage({ type: 'STOP_BULK_DOWNLOAD' });
+      };
+      bodyEl.appendChild(stopBtn);
+
+      updateWidgetProgress();
+    } else {
+      progressEl.style.display = 'none';
+
+      if (selectionMode) {
+        statusEl.textContent = 'Selecting';
+        statusEl.style.background = 'rgba(139, 92, 246, 0.2)';
+        statusEl.style.color = '#c084fc';
+
+        const range = getRange();
+        if (range.count > 0) {
+          const dlBtn = document.createElement('button');
+          dlBtn.className = 'cgpt-w-btn cgpt-w-btn-success';
+          dlBtn.innerHTML = `
+            <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 3V12M9 12L5 8M9 12L13 8"/>
+              <path d="M3 15H15"/>
+            </svg>
+            Download ${range.count} Images
+          `;
+          dlBtn.onclick = startBulkDownload;
+          bodyEl.appendChild(dlBtn);
+        } else {
+          const inst = document.createElement('div');
+          inst.className = 'cgpt-w-instructions';
+          inst.innerHTML = `
+            Click any image to set <strong>Start</strong>.<br/>
+            Click another to set <strong>End</strong>.
+          `;
+          bodyEl.appendChild(inst);
+        }
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'cgpt-w-btn cgpt-w-btn-secondary';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.onclick = () => {
+          exitSelection();
+          broadcastState();
+          updateWidgetUI();
+        };
+        bodyEl.appendChild(cancelBtn);
+      } else {
+        statusEl.textContent = 'Ready';
+        statusEl.style.background = 'rgba(16, 185, 129, 0.2)';
+        statusEl.style.color = '#34d399';
+
+        const selectBtn = document.createElement('button');
+        selectBtn.className = 'cgpt-w-btn cgpt-w-btn-primary';
+        selectBtn.innerHTML = `
+          <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2" width="14" height="14" rx="2" ry="2"/>
+            <path d="M9 5v8M5 9h8"/>
+          </svg>
+          Select Images
+        `;
+        selectBtn.onclick = () => {
+          enterSelection();
+          broadcastState();
+          updateWidgetUI();
+        };
+        bodyEl.appendChild(selectBtn);
+      }
+    }
+  }
+
+  function updateWidgetProgress() {
+    const fillEl = document.getElementById('cgpt-w-progress-fill');
+    const labelEl = document.getElementById('cgpt-w-progress-label');
+    const countEl = document.getElementById('cgpt-w-progress-count');
+
+    if (fillEl && labelEl && countEl) {
+      countEl.textContent = `${dlState.completed} / ${dlState.total}`;
+      const pct = dlState.total > 0 ? (dlState.completed / dlState.total) * 100 : 0;
+      fillEl.style.width = `${pct}%`;
+      labelEl.textContent = pct === 100 ? 'Complete!' : 'Downloading...';
+    }
+  }
+
+  async function startBulkDownload() {
+    const selectedItems = getSelectedItems();
+    if (selectedItems.length === 0) return;
+
+    chrome.runtime.sendMessage({
+      type: 'START_BULK_DOWNLOAD',
+      items: selectedItems
+    });
+
+    dlState.isDownloading = true;
+    dlState.completed = 0;
+    dlState.total = selectedItems.length;
+
+    updateWidgetUI();
+    createCovers(selectedItems);
+  }
+
+  function createCovers(selectedItems) {
+    selectedItems.forEach(item => {
+      const idx = item.domIndex !== undefined ? item.domIndex : item.index;
+      if (idx === -1) return;
+      const img = galleryImages[idx];
+      if (!img) return;
+      const ov = overlayMap.get(img);
+      if (!ov) return;
+
+      let cover = ov.querySelector('.cgpt-bdl-cover');
+      if (!cover) {
+        cover = document.createElement('div');
+        cover.className = 'cgpt-bdl-cover cgpt-bdl-cover-queued';
+        cover.innerHTML = `<span class="cgpt-bdl-cover-text">Queued</span>`;
+        ov.appendChild(cover);
+      }
+    });
+  }
+
+  function updateImageCovers(items) {
+    if (!items || items.length === 0) return;
+
+    items.forEach(item => {
+      if (item.domIndex === -1) return;
+      const img = galleryImages[item.domIndex];
+      if (!img) return;
+      const ov = overlayMap.get(img);
+      if (!ov) return;
+
+      let cover = ov.querySelector('.cgpt-bdl-cover');
+      if (!cover) {
+        cover = document.createElement('div');
+        cover.className = 'cgpt-bdl-cover';
+        ov.appendChild(cover);
+      }
+
+      cover.className = 'cgpt-bdl-cover';
+
+      if (item.status === 'queued') {
+        cover.classList.add('cgpt-bdl-cover-queued');
+        cover.innerHTML = `<span class="cgpt-bdl-cover-text">Queued</span>`;
+      } else if (item.status === 'downloading') {
+        cover.classList.add('cgpt-bdl-cover-downloading');
+        cover.innerHTML = `
+          <div class="cgpt-spinner"></div>
+          <span class="cgpt-bdl-cover-text">Downloading</span>
+        `;
+      } else if (item.status === 'completed') {
+        cover.classList.add('cgpt-bdl-cover-completed');
+        cover.innerHTML = `<span class="cgpt-bdl-cover-text">✓ Saved</span>`;
+      } else if (item.status === 'failed') {
+        cover.classList.add('cgpt-bdl-cover-failed');
+        cover.innerHTML = `<span class="cgpt-bdl-cover-text">✗ Failed</span>`;
+      }
+    });
+  }
+
+  function clearCovers() {
+    overlayMap.forEach(ov => {
+      ov.querySelector('.cgpt-bdl-cover')?.remove();
+    });
+  }
+
+  // ===== Message handler =====
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    try {
+      switch (msg.type) {
+        case 'GET_STATE':
+          sendResponse(getState());
+          break;
+        case 'ENTER_SELECTION':
+          sendResponse(enterSelection());
+          updateWidgetUI();
+          break;
+        case 'EXIT_SELECTION':
+          sendResponse(exitSelection());
+          clearCovers();
+          updateWidgetUI();
+          break;
+        case 'GET_SELECTED_URLS':
+          sendResponse({
+            urls: getSelectedUrls(),
+            items: getSelectedItems()
+          });
+          break;
+        case 'DOWNLOAD_PROGRESS':
+          dlState.isDownloading = true;
+          dlState.completed = msg.completed;
+          dlState.total = msg.total;
+          updateWidgetUI();
+          updateImageCovers(msg.items);
+          break;
+        case 'DOWNLOAD_COMPLETE':
+        case 'DOWNLOAD_STOPPED':
+          dlState.isDownloading = false;
+          exitSelection();
+          clearCovers();
+          updateWidgetUI();
+          broadcastState();
+          break;
+        default:
+          sendResponse(null);
+      }
+    } catch (err) {
+      console.error('[content] message error', err);
+      sendResponse({ error: err.message });
+    }
+    return true; // keep async channel open
+  });
+
+  // Let background know the content script is alive
+  console.log('[ChatGPT Bulk DL] Content script loaded on', location.href);
+
+  // Periodic SPA URL check to create/update or destroy the widget
+  setInterval(() => {
+    const isImagesPage = window.location.href.includes('chatgpt.com/images');
+    if (isImagesPage) {
+      if (!widgetEl) {
+        createWidget();
+      } else {
+        updateWidgetUI();
+      }
+    } else {
+      if (widgetEl) {
+        widgetEl.remove();
+        widgetEl = null;
+      }
+    }
+  }, 1000);
+})();

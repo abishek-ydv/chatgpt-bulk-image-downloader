@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChatGPT Bulk Image Downloader</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <div class="header">
+      <div class="logo">
+        <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+          <rect width="28" height="28" rx="8" fill="url(#grad1)"/>
+          <path d="M8 11L14 7L20 11V17L14 21L8 17V11Z" stroke="white" stroke-width="1.5" fill="none" stroke-linejoin="round"/>
+          <path d="M14 14V21M14 14L8 11M14 14L20 11" stroke="white" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="19" cy="19" r="5" fill="#10b981"/>
+          <path d="M19 17V21M17 19H21" stroke="white" stroke-width="1.5" stroke-linecap="round"/>
+          <defs>
+            <linearGradient id="grad1" x1="0" y1="0" x2="28" y2="28">
+              <stop offset="0%" stop-color="#8b5cf6"/>
+              <stop offset="100%" stop-color="#6366f1"/>
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <div class="title-group">
+        <h1 class="title">Bulk Downloader</h1>
+        <p class="subtitle">ChatGPT Images</p>
+      </div>
+    </div>
+
+    <!-- Status Bar -->
+    <div class="status-card" id="statusCard">
+      <div class="status-dot" id="statusDot"></div>
+      <span class="status-text" id="statusText">Checking page…</span>
+    </div>
+
+    <!-- Info Panel -->
+    <div class="info-card" id="infoCard" style="display: none;">
+      <div class="info-row">
+        <span class="info-label">Images Found</span>
+        <span class="info-value" id="imageCount">0</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Selected</span>
+        <span class="info-value" id="selectedRange">None</span>
+      </div>
+    </div>
+
+    <!-- Instructions (shown in selection mode) -->
+    <div class="instructions" id="instructions" style="display: none;">
+      <p>① Click an image to set <strong>Start</strong></p>
+      <p>② Click another for <strong>End</strong></p>
+      <p class="hint">If no End is set, all images from Start up to the newest (topmost) image will be downloaded.</p>
+    </div>
+
+    <!-- Action Buttons -->
+    <div class="actions" id="actions">
+      <button class="btn btn-primary" id="selectBtn" disabled>
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <rect x="1" y="1" width="16" height="16" rx="4" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M5 9L8 12L13 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        Select Images
+      </button>
+
+      <button class="btn btn-download" id="downloadBtn" style="display: none;">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+          <path d="M9 3V12M9 12L5 8M9 12L13 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M3 15H15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        <span id="downloadBtnText">Download Selected</span>
+      </button>
+
+      <button class="btn btn-ghost" id="cancelBtn" style="display: none;">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        Cancel Selection
+      </button>
+    </div>
+
+    <!-- Progress Section -->
+    <div class="progress-section" id="progressSection" style="display: none;">
+      <div class="progress-header">
+        <span class="progress-label" id="progressLabel">Downloading…</span>
+        <span class="progress-count" id="progressCount">0 / 0</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+      <div class="progress-detail" id="progressDetail"></div>
+      <button class="btn btn-ghost" id="popupStopBtn" style="margin-top: 12px; width: 100%; border-color: rgba(239,68,68,0.35); color: #f87171; display: flex;">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style="margin-right: 4px;">
+          <rect x="2" y="2" width="12" height="12" rx="2"/>
+        </svg>
+        Stop Download
+      </button>
+    </div>
+
+    <!-- Error / Wrong page message -->
+    <div class="error-card" id="errorCard" style="display: none;">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+        <circle cx="10" cy="10" r="9" stroke="#f87171" stroke-width="1.5"/>
+        <path d="M10 6V11" stroke="#f87171" stroke-width="1.5" stroke-linecap="round"/>
+        <circle cx="10" cy="14" r="1" fill="#f87171"/>
+      </svg>
+      <p id="errorText">Navigate to ChatGPT Images page first.</p>
+    </div>
+
+    <!-- Footer -->
+    <div class="footer">
+      <span>v1.0.0</span>
+      <span class="separator">·</span>
+      <span>chatgpt.com/images</span>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
