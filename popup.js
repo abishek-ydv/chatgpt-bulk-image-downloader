@@ -164,6 +164,10 @@ function showDownloadProgress(dl) {
 
   setStatus('downloading', 'Downloading…');
   progressSection.style.display = 'block';
+
+  const track = document.querySelector('.progress-track');
+  if (track) track.style.display = 'block';
+
   progressCount.textContent = dl.completed + ' / ' + dl.total;
   const pct = dl.total > 0 ? (dl.completed / dl.total) * 100 : 0;
   progressFill.style.width = pct + '%';
@@ -178,6 +182,10 @@ function showDownloadProgress(dl) {
 function showDownloadComplete(total) {
   setStatus('success', 'Download complete!');
   progressSection.style.display = 'block';
+
+  const track = document.querySelector('.progress-track');
+  if (track) track.style.display = 'none';
+
   progressLabel.textContent = 'Done!';
   progressCount.textContent = total + ' / ' + total;
   progressFill.style.width = '100%';
