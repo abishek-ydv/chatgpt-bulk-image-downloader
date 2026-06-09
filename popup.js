@@ -20,6 +20,8 @@ const progressFill    = document.getElementById('progressFill');
 const progressDetail  = document.getElementById('progressDetail');
 const errorCard       = document.getElementById('errorCard');
 const errorText       = document.getElementById('errorText');
+const settingsCard    = document.getElementById('settingsCard');
+const noCapToggle     = document.getElementById('noCapToggle');
 
 let currentTabId = null;
 
@@ -115,6 +117,7 @@ function applyState(s) {
   errorCard.style.display = 'none';
   infoCard.style.display = 'flex';
   progressSection.style.display = 'none';
+  if (settingsCard) settingsCard.style.display = 'flex';
 
   imageCount.textContent = s.totalImages;
 
@@ -161,6 +164,7 @@ function showDownloadProgress(dl) {
   cancelBtn.style.display   = 'none';
   instructions.style.display = 'none';
   infoCard.style.display    = 'none';
+  if (settingsCard) settingsCard.style.display = 'none';
 
   setStatus('downloading', 'Downloading…');
   progressSection.style.display = 'block';
@@ -196,6 +200,7 @@ function showDownloadComplete(total) {
   cancelBtn.style.display   = 'none';
   instructions.style.display = 'none';
   infoCard.style.display    = 'none';
+  if (settingsCard) settingsCard.style.display = 'none';
 
   const stopBtn = document.getElementById('popupStopBtn');
   const doneBtn = document.getElementById('popupDoneBtn');
@@ -267,6 +272,17 @@ chrome.runtime.onMessage.addListener((msg) => {
     });
   }
 });
+
+// Load No Cap Mode toggle state from chrome.storage
+if (noCapToggle) {
+  chrome.storage.local.get({ noCapMode: false }, (result) => {
+    noCapToggle.checked = result.noCapMode;
+  });
+
+  noCapToggle.addEventListener('change', () => {
+    chrome.storage.local.set({ noCapMode: noCapToggle.checked });
+  });
+}
 
 /* ---------- Boot ---------- */
 init();

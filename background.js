@@ -29,7 +29,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'START_BULK_DOWNLOAD':
       // Support both legacy msg.urls (fallback) and new msg.items with domIndex
       const itemsToDownload = msg.items || (msg.urls || []).map((url, idx) => ({ url, domIndex: -1 }));
-      startConcurrentDownload(itemsToDownload);
+      chrome.storage.local.get({ noCapMode: false }, (result) => {
+        startConcurrentDownload(itemsToDownload, result.noCapMode);
+      });
       sendResponse({ success: true });
       return true;
 
@@ -50,7 +52,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // ===== Concurrent download queue engine =====
 
-function startConcurrentDownload(items) {
+function startConcurrentDownload(items, noCap) {
   const now = new Date();
   const YYYY = now.getFullYear();
   const MM = String(now.getMonth() + 1).padStart(2, '0');
@@ -64,6 +66,7 @@ function startConcurrentDownload(items) {
     isDownloading: true,
     justFinished: false,
     batchTimestamp: batchTimestamp,
+    noCap: noCap,
     total: items.length,
     completed: 0,
     currentFile: '',
@@ -85,8 +88,10 @@ function startConcurrentDownload(items) {
 function processNext() {
   if (!downloadState.isDownloading) return;
 
+  const cap = downloadState.noCap ? (downloadQueue.length + activeCount) : CONCURRENCY_LIMIT;
+
   // Fill active downloads up to concurrency limit
-  while (activeCount < CONCURRENCY_LIMIT && downloadQueue.length > 0) {
+  while (activeCount < cap && downloadQueue.length > 0) {
     const item = downloadQueue.shift();
     item.status = 'downloading';
     activeCount++;
