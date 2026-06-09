@@ -312,10 +312,13 @@
         padding: 8px 10px !important;
       }
       .cgpt-widget-progress {
-        display: flex !important;
+        display: none !important;
         flex-direction: column !important;
         gap: 4px !important;
         margin-top: 2px !important;
+      }
+      .cgpt-widget-progress.cgpt-visible {
+        display: flex !important;
       }
       .cgpt-w-progress-info {
         display: flex !important;
@@ -950,7 +953,7 @@
       statusEl.style.background = 'rgba(59, 130, 246, 0.2)';
       statusEl.style.color = '#60a5fa';
 
-      progressEl.style.display = 'flex';
+      progressEl.classList.add('cgpt-visible');
 
       const stopBtn = document.createElement('button');
       stopBtn.className = 'cgpt-w-btn cgpt-w-btn-danger';
@@ -971,7 +974,7 @@
       statusEl.style.background = 'rgba(16, 185, 129, 0.2)';
       statusEl.style.color = '#34d399';
 
-      progressEl.style.display = 'none';
+      progressEl.classList.remove('cgpt-visible');
 
       const doneBtn = document.createElement('button');
       doneBtn.className = 'cgpt-w-btn cgpt-w-btn-success';
@@ -987,7 +990,7 @@
       statusEl.textContent = 'Selecting';
       statusEl.style.background = 'rgba(139, 92, 246, 0.2)';
       statusEl.style.color = '#c084fc';
-      progressEl.style.display = 'none';
+      progressEl.classList.remove('cgpt-visible');
 
       const range = getRange();
       if (range.count > 0) {
@@ -1028,7 +1031,7 @@
       statusEl.textContent = 'Ready';
       statusEl.style.background = 'rgba(16, 185, 129, 0.2)';
       statusEl.style.color = '#34d399';
-      progressEl.style.display = 'none';
+      progressEl.classList.remove('cgpt-visible');
 
       const selectBtn = document.createElement('button');
       selectBtn.className = 'cgpt-w-btn cgpt-w-btn-primary';
