@@ -17,7 +17,7 @@
   let overlayMap     = new Map(); // img → overlay element
   let observer       = null;
   let hiResUrlMap    = new Map(); // fileId -> high-resolution URL cache
-  let dlState        = { isDownloading: false, completed: 0, total: 0 };
+  let dlState        = { isDownloading: false, isCompleted: false, completed: 0, total: 0 };
   let widgetEl       = null;
 
   const P = 'cgpt-bdl'; // class prefix for isolation
@@ -196,73 +196,84 @@
         bottom: 24px !important;
         right: 24px !important;
         z-index: 999999 !important;
-        background: rgba(20, 20, 25, 0.85) !important;
-        backdrop-filter: blur(16px) !important;
-        -webkit-backdrop-filter: blur(16px) !important;
+        background: rgba(20, 20, 25, 0.88) !important;
+        backdrop-filter: blur(12px) !important;
+        -webkit-backdrop-filter: blur(12px) !important;
         border: 1px solid rgba(255, 255, 255, 0.1) !important;
-        border-radius: 16px !important;
-        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5) !important;
-        padding: 16px !important;
-        width: 270px !important;
+        border-radius: 12px !important;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4) !important;
+        padding: 8px 10px !important;
+        width: 220px !important;
         font-family: system-ui, -apple-system, sans-serif !important;
         color: white !important;
         box-sizing: border-box !important;
         display: flex !important;
         flex-direction: column !important;
-        gap: 12px !important;
-        transition: transform 0.3s ease, opacity 0.3s ease !important;
-        user-select: none !important;
+        gap: 6px !important;
+        transition: all 0.2s ease !important;
+      }
+      .cgpt-widget-minimal {
+        background: transparent !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        border: none !important;
+        box-shadow: none !important;
+        padding: 0 !important;
+        width: auto !important;
       }
       .cgpt-widget-header {
         display: flex !important;
         align-items: center !important;
         justify-content: space-between !important;
         border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
-        padding-bottom: 8px !important;
+        padding-bottom: 4px !important;
+        font-size: 11px !important;
       }
       .cgpt-widget-title {
-        font-size: 13.5px !important;
         font-weight: 700 !important;
-        letter-spacing: 0.3px !important;
         background: linear-gradient(135deg, #a78bfa, #818cf8) !important;
         -webkit-background-clip: text !important;
         -webkit-text-fill-color: transparent !important;
       }
       .cgpt-widget-status {
-        font-size: 10px !important;
+        font-size: 9px !important;
         font-weight: 700 !important;
         background: rgba(255, 255, 255, 0.06) !important;
-        padding: 2px 8px !important;
-        border-radius: 20px !important;
+        padding: 1px 6px !important;
+        border-radius: 10px !important;
         color: #a1a1aa !important;
         text-transform: uppercase !important;
-        letter-spacing: 0.5px !important;
       }
       .cgpt-widget-body {
         display: flex !important;
         flex-direction: column !important;
-        gap: 8px !important;
+        gap: 6px !important;
+      }
+      .cgpt-widget-body-row {
+        display: flex !important;
+        gap: 6px !important;
+        width: 100% !important;
       }
       .cgpt-w-btn {
-        width: 100% !important;
-        padding: 10px 14px !important;
-        border-radius: 10px !important;
+        padding: 8px 12px !important;
+        border-radius: 8px !important;
         border: none !important;
         font-weight: 600 !important;
-        font-size: 12.5px !important;
+        font-size: 12px !important;
         cursor: pointer !important;
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
-        gap: 8px !important;
+        gap: 6px !important;
         transition: all 0.2s ease !important;
         box-sizing: border-box !important;
         font-family: inherit !important;
+        white-space: nowrap !important;
       }
       .cgpt-w-btn-primary {
         background: linear-gradient(135deg, #8b5cf6, #6366f1) !important;
         color: white !important;
-        box-shadow: 0 4px 12px rgba(139, 92, 246, 0.25) !important;
+        box-shadow: 0 4px 10px rgba(139, 92, 246, 0.2) !important;
       }
       .cgpt-w-btn-primary:hover {
         background: linear-gradient(135deg, #7c3ded, #4f46e5) !important;
@@ -271,7 +282,8 @@
       .cgpt-w-btn-success {
         background: linear-gradient(135deg, #10b981, #059669) !important;
         color: white !important;
-        box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25) !important;
+        box-shadow: 0 4px 10px rgba(16, 185, 129, 0.2) !important;
+        flex: 1 !important;
       }
       .cgpt-w-btn-success:hover {
         background: linear-gradient(135deg, #059669, #047857) !important;
@@ -281,6 +293,7 @@
         background: rgba(239, 68, 68, 0.1) !important;
         color: #f87171 !important;
         border: 1px solid rgba(239, 68, 68, 0.2) !important;
+        width: 100% !important;
       }
       .cgpt-w-btn-danger:hover {
         background: rgba(239, 68, 68, 0.2) !important;
@@ -294,38 +307,35 @@
       .cgpt-w-btn-secondary:hover {
         background: rgba(255, 255, 255, 0.12) !important;
       }
+      .cgpt-w-btn-compact-cancel {
+        flex: 0 0 auto !important;
+        padding: 8px 10px !important;
+      }
       .cgpt-widget-progress {
         display: flex !important;
         flex-direction: column !important;
-        gap: 6px !important;
-        margin-top: 4px !important;
+        gap: 4px !important;
+        margin-top: 2px !important;
       }
       .cgpt-w-progress-info {
         display: flex !important;
         justify-content: space-between !important;
-        font-size: 11px !important;
+        font-size: 10px !important;
         color: #a1a1aa !important;
         font-weight: 500 !important;
       }
       .cgpt-w-progress-track {
-        height: 5px !important;
+        height: 4px !important;
         background: rgba(255, 255, 255, 0.08) !important;
-        border-radius: 3px !important;
+        border-radius: 2px !important;
         overflow: hidden !important;
       }
       .cgpt-w-progress-fill {
         height: 100% !important;
         width: 0% !important;
         background: linear-gradient(90deg, #8b5cf6, #3b82f6) !important;
-        border-radius: 3px !important;
+        border-radius: 2px !important;
         transition: width 0.2s ease !important;
-      }
-      .cgpt-w-instructions {
-        font-size: 12px !important;
-        color: #a1a1aa !important;
-        line-height: 1.6 !important;
-        margin: 4px 0 !important;
-        text-align: center !important;
       }
     `;
     document.head.appendChild(s);
@@ -428,7 +438,7 @@
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (!dlState.isDownloading) {
+      if (!dlState.isDownloading && !dlState.isCompleted) {
         onImageClick(index);
       }
     }, true);
@@ -891,18 +901,32 @@
 
     // Query active download state from background on load
     chrome.runtime.sendMessage({ type: 'GET_DOWNLOAD_STATE' }, (state) => {
-      if (state && state.isDownloading) {
-        dlState.isDownloading = true;
-        dlState.completed = state.completed;
-        dlState.total = state.total;
-        
-        // Restore overlays and covers
-        selectionMode = true;
-        galleryImages = findGalleryImages();
-        galleryImages.forEach((img, i) => addOverlay(img, i));
-        createCovers(state.items);
-        updateImageCovers(state.items);
-        updateWidgetUI();
+      if (state) {
+        if (state.isDownloading) {
+          dlState.isDownloading = true;
+          dlState.isCompleted = false;
+          dlState.completed = state.completed;
+          dlState.total = state.total;
+          
+          selectionMode = true;
+          galleryImages = findGalleryImages();
+          galleryImages.forEach((img, i) => addOverlay(img, i));
+          createCovers(state.items);
+          updateImageCovers(state.items);
+          updateWidgetUI();
+        } else if (state.justFinished) {
+          dlState.isDownloading = false;
+          dlState.isCompleted = true;
+          dlState.completed = state.total;
+          dlState.total = state.total;
+          
+          selectionMode = true;
+          galleryImages = findGalleryImages();
+          galleryImages.forEach((img, i) => addOverlay(img, i));
+          createCovers(state.items);
+          updateImageCovers(state.items);
+          updateWidgetUI();
+        }
       }
     });
   }
@@ -918,89 +942,122 @@
 
     bodyEl.innerHTML = '';
 
-    if (dlState.isDownloading) {
-      statusEl.textContent = 'Downloading';
-      statusEl.style.background = 'rgba(59, 130, 246, 0.2)';
-      statusEl.style.color = '#60a5fa';
-
-      progressEl.style.display = 'flex';
-
-      const stopBtn = document.createElement('button');
-      stopBtn.className = 'cgpt-w-btn cgpt-w-btn-danger';
-      stopBtn.innerHTML = `
-        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
-          <rect x="2" y="2" width="12" height="12" rx="2"/>
-        </svg>
-        Stop Download
-      `;
-      stopBtn.onclick = () => {
-        chrome.runtime.sendMessage({ type: 'STOP_BULK_DOWNLOAD' });
-      };
-      bodyEl.appendChild(stopBtn);
-
-      updateWidgetProgress();
-    } else {
+    const isMinimal = !selectionMode && !dlState.isDownloading && !dlState.isCompleted;
+    if (isMinimal) {
+      widgetEl.classList.add('cgpt-widget-minimal');
+      statusEl.parentElement.style.display = 'none';
       progressEl.style.display = 'none';
 
-      if (selectionMode) {
-        statusEl.textContent = 'Selecting';
-        statusEl.style.background = 'rgba(139, 92, 246, 0.2)';
-        statusEl.style.color = '#c084fc';
+      const selectBtn = document.createElement('button');
+      selectBtn.className = 'cgpt-w-btn cgpt-w-btn-primary';
+      selectBtn.innerHTML = `
+        <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="2" width="14" height="14" rx="2" ry="2"/>
+          <path d="M9 5v8M5 9h8"/>
+        </svg>
+        Select Images
+      `;
+      selectBtn.onclick = () => {
+        enterSelection();
+        broadcastState();
+        updateWidgetUI();
+      };
+      bodyEl.appendChild(selectBtn);
+    } else {
+      widgetEl.classList.remove('cgpt-widget-minimal');
+      statusEl.parentElement.style.display = 'flex';
 
-        const range = getRange();
-        if (range.count > 0) {
-          const dlBtn = document.createElement('button');
-          dlBtn.className = 'cgpt-w-btn cgpt-w-btn-success';
-          dlBtn.innerHTML = `
-            <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 3V12M9 12L5 8M9 12L13 8"/>
-              <path d="M3 15H15"/>
-            </svg>
-            Download ${range.count} Images
-          `;
-          dlBtn.onclick = startBulkDownload;
-          bodyEl.appendChild(dlBtn);
-        } else {
-          const inst = document.createElement('div');
-          inst.className = 'cgpt-w-instructions';
-          inst.innerHTML = `
-            Click any image to set <strong>Start</strong>.<br/>
-            Click another to set <strong>End</strong>.
-          `;
-          bodyEl.appendChild(inst);
-        }
+      if (dlState.isDownloading) {
+        statusEl.textContent = 'Downloading';
+        statusEl.style.background = 'rgba(59, 130, 246, 0.2)';
+        statusEl.style.color = '#60a5fa';
 
-        const cancelBtn = document.createElement('button');
-        cancelBtn.className = 'cgpt-w-btn cgpt-w-btn-secondary';
-        cancelBtn.textContent = 'Cancel';
-        cancelBtn.onclick = () => {
-          exitSelection();
-          broadcastState();
-          updateWidgetUI();
+        progressEl.style.display = 'flex';
+
+        const stopBtn = document.createElement('button');
+        stopBtn.className = 'cgpt-w-btn cgpt-w-btn-danger';
+        stopBtn.innerHTML = `
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+            <rect x="2" y="2" width="12" height="12" rx="2"/>
+          </svg>
+          Cancel
+        `;
+        stopBtn.onclick = () => {
+          chrome.runtime.sendMessage({ type: 'STOP_BULK_DOWNLOAD' });
         };
-        bodyEl.appendChild(cancelBtn);
-      } else {
-        statusEl.textContent = 'Ready';
+        bodyEl.appendChild(stopBtn);
+
+        updateWidgetProgress();
+      } else if (dlState.isCompleted) {
+        statusEl.textContent = 'Done';
         statusEl.style.background = 'rgba(16, 185, 129, 0.2)';
         statusEl.style.color = '#34d399';
 
-        const selectBtn = document.createElement('button');
-        selectBtn.className = 'cgpt-w-btn cgpt-w-btn-primary';
-        selectBtn.innerHTML = `
-          <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="2" width="14" height="14" rx="2" ry="2"/>
-            <path d="M9 5v8M5 9h8"/>
+        progressEl.style.display = 'flex';
+        updateWidgetProgress();
+
+        const doneBtn = document.createElement('button');
+        doneBtn.className = 'cgpt-w-btn cgpt-w-btn-success';
+        doneBtn.innerHTML = `
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"></polyline>
           </svg>
-          Select Images
+          Done
         `;
-        selectBtn.onclick = () => {
-          enterSelection();
-          broadcastState();
-          updateWidgetUI();
-        };
-        bodyEl.appendChild(selectBtn);
+        doneBtn.onclick = onDoneClicked;
+        bodyEl.appendChild(doneBtn);
+      } else if (selectionMode) {
+        statusEl.textContent = 'Selecting';
+        statusEl.style.background = 'rgba(139, 92, 246, 0.2)';
+        statusEl.style.color = '#c084fc';
+        progressEl.style.display = 'none';
+
+        const range = getRange();
+        if (range.count > 0) {
+          const row = document.createElement('div');
+          row.className = 'cgpt-widget-body-row';
+
+          const dlBtn = document.createElement('button');
+          dlBtn.className = 'cgpt-w-btn cgpt-w-btn-success';
+          dlBtn.innerHTML = `Download ${range.count}`;
+          dlBtn.onclick = startBulkDownload;
+
+          const clearBtn = document.createElement('button');
+          clearBtn.className = 'cgpt-w-btn cgpt-w-btn-secondary cgpt-w-btn-compact-cancel';
+          clearBtn.textContent = 'Clear';
+          clearBtn.onclick = () => {
+            firstIndex = -1;
+            secondIndex = -1;
+            refreshVisuals();
+            broadcastState();
+            updateWidgetUI();
+          };
+
+          row.appendChild(dlBtn);
+          row.appendChild(clearBtn);
+          bodyEl.appendChild(row);
+        } else {
+          const cancelBtn = document.createElement('button');
+          cancelBtn.className = 'cgpt-w-btn cgpt-w-btn-secondary';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.onclick = () => {
+            exitSelection();
+            broadcastState();
+            updateWidgetUI();
+          };
+          bodyEl.appendChild(cancelBtn);
+        }
       }
     }
+  }
+
+  function onDoneClicked() {
+    dlState.isCompleted = false;
+    exitSelection();
+    clearCovers();
+    updateWidgetUI();
+    broadcastState();
+    chrome.runtime.sendMessage({ type: 'CLEAR_FINISHED' });
   }
 
   function updateWidgetProgress() {
@@ -1109,6 +1166,8 @@
           updateWidgetUI();
           break;
         case 'EXIT_SELECTION':
+          dlState.isCompleted = false;
+          dlState.isDownloading = false;
           sendResponse(exitSelection());
           clearCovers();
           updateWidgetUI();
@@ -1121,14 +1180,22 @@
           break;
         case 'DOWNLOAD_PROGRESS':
           dlState.isDownloading = true;
+          dlState.isCompleted = false;
           dlState.completed = msg.completed;
           dlState.total = msg.total;
           updateWidgetUI();
           updateImageCovers(msg.items);
           break;
         case 'DOWNLOAD_COMPLETE':
+          dlState.isDownloading = false;
+          dlState.isCompleted = true;
+          dlState.completed = msg.total;
+          dlState.total = msg.total;
+          updateWidgetUI();
+          break;
         case 'DOWNLOAD_STOPPED':
           dlState.isDownloading = false;
+          dlState.isCompleted = false;
           exitSelection();
           clearCovers();
           updateWidgetUI();

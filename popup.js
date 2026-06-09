@@ -38,7 +38,6 @@ async function init() {
     }
     if (dlState && dlState.justFinished) {
       showDownloadComplete(dlState.total);
-      chrome.runtime.sendMessage({ type: 'CLEAR_FINISHED' });
       return;
     }
 
@@ -115,6 +114,7 @@ function applyState(s) {
 
   errorCard.style.display = 'none';
   infoCard.style.display = 'flex';
+  progressSection.style.display = 'none';
 
   imageCount.textContent = s.totalImages;
 
@@ -168,6 +168,11 @@ function showDownloadProgress(dl) {
   const pct = dl.total > 0 ? (dl.completed / dl.total) * 100 : 0;
   progressFill.style.width = pct + '%';
   progressDetail.textContent = dl.currentFile || '';
+
+  const stopBtn = document.getElementById('popupStopBtn');
+  const doneBtn = document.getElementById('popupDoneBtn');
+  if (stopBtn) stopBtn.style.display = 'flex';
+  if (doneBtn) doneBtn.style.display = 'none';
 }
 
 function showDownloadComplete(total) {
@@ -183,6 +188,11 @@ function showDownloadComplete(total) {
   cancelBtn.style.display   = 'none';
   instructions.style.display = 'none';
   infoCard.style.display    = 'none';
+
+  const stopBtn = document.getElementById('popupStopBtn');
+  const doneBtn = document.getElementById('popupDoneBtn');
+  if (stopBtn) stopBtn.style.display = 'none';
+  if (doneBtn) doneBtn.style.display = 'flex';
 }
 
 /* ---------- Event Listeners ---------- */
@@ -221,6 +231,15 @@ if (popupStopBtn) {
   });
 }
 
+const popupDoneBtn = document.getElementById('popupDoneBtn');
+if (popupDoneBtn) {
+  popupDoneBtn.addEventListener('click', async () => {
+    await chrome.runtime.sendMessage({ type: 'CLEAR_FINISHED' });
+    await sendToContent({ type: 'EXIT_SELECTION' });
+    init();
+  });
+}
+
 /* ---------- Listen for progress from background ---------- */
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -234,7 +253,10 @@ chrome.runtime.onMessage.addListener((msg) => {
     init();
   }
   if (msg.type === 'STATE_UPDATED') {
-    applyState(msg.state);
+    chrome.runtime.sendMessage({ type: 'GET_DOWNLOAD_STATE' }, (dl) => {
+      if (dl && (dl.isDownloading || dl.justFinished)) return;
+      applyState(msg.state);
+    });
   }
 });
 

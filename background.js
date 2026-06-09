@@ -51,9 +51,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // ===== Concurrent download queue engine =====
 
 function startConcurrentDownload(items) {
+  const now = new Date();
+  const YYYY = now.getFullYear();
+  const MM = String(now.getMonth() + 1).padStart(2, '0');
+  const DD = String(now.getDate()).padStart(2, '0');
+  const HH = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  const batchTimestamp = `${YYYY}${MM}${DD}_${HH}${mm}${ss}`;
+
   downloadState = {
     isDownloading: true,
     justFinished: false,
+    batchTimestamp: batchTimestamp,
     total: items.length,
     completed: 0,
     currentFile: '',
@@ -83,7 +93,7 @@ function processNext() {
 
     const num = String(item.index + 1).padStart(4, '0');
     const ext = guessExtension(item.url);
-    const filename = `ChatGPT_Images/Image_${num}.${ext}`;
+    const filename = `ChatGPT_Images/Image_${downloadState.batchTimestamp}_${num}.${ext}`;
     
     downloadState.currentFile = filename;
 
