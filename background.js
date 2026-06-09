@@ -14,6 +14,7 @@ let downloadState = {
 
 let downloadQueue = [];
 let activeDownloads = new Map(); // downloadId -> item
+let activeCount = 0; // Tracks active downloads synchronously to enforce concurrency cap
 const CONCURRENCY_LIMIT = 5;
 
 // ===== Message handler =====
@@ -66,6 +67,7 @@ function startConcurrentDownload(items) {
 
   downloadQueue = [...downloadState.items];
   activeDownloads.clear();
+  activeCount = 0;
 
   processNext();
 }
@@ -74,9 +76,10 @@ function processNext() {
   if (!downloadState.isDownloading) return;
 
   // Fill active downloads up to concurrency limit
-  while (activeDownloads.size < CONCURRENCY_LIMIT && downloadQueue.length > 0) {
+  while (activeCount < CONCURRENCY_LIMIT && downloadQueue.length > 0) {
     const item = downloadQueue.shift();
     item.status = 'downloading';
+    activeCount++;
 
     const num = String(item.index + 1).padStart(4, '0');
     const ext = guessExtension(item.url);
@@ -93,6 +96,7 @@ function processNext() {
       if (chrome.runtime.lastError) {
         console.error(`[bg] download failed synchronously for ${filename}:`, chrome.runtime.lastError.message);
         item.status = 'failed';
+        activeCount--;
         downloadState.completed++;
         notifyProgress();
         processNext();
@@ -104,7 +108,7 @@ function processNext() {
   }
 
   // If queue is completely empty and no downloads are currently active, finish up
-  if (activeDownloads.size === 0 && downloadQueue.length === 0) {
+  if (activeCount === 0 && downloadQueue.length === 0) {
     finishDownload();
   }
 }
@@ -112,6 +116,7 @@ function processNext() {
 function finishDownload() {
   downloadState.isDownloading = false;
   downloadState.justFinished = true;
+  activeCount = 0;
 
   // Broadcast completion to popup
   chrome.runtime.sendMessage({
@@ -143,6 +148,7 @@ function stopDownload() {
     chrome.downloads.cancel(downloadId).catch(() => {});
   }
   activeDownloads.clear();
+  activeCount = 0;
 
   // Mark remaining items as failed
   downloadState.items.forEach(item => {
@@ -174,12 +180,14 @@ chrome.downloads.onChanged.addListener((delta) => {
   if (delta.state?.current === 'complete') {
     item.status = 'completed';
     activeDownloads.delete(delta.id);
+    activeCount--;
     downloadState.completed++;
     notifyProgress();
     processNext();
   } else if (delta.state?.current === 'interrupted') {
     item.status = 'failed';
     activeDownloads.delete(delta.id);
+    activeCount--;
     downloadState.completed++;
     notifyProgress();
     processNext();
