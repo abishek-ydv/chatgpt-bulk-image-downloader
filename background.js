@@ -29,9 +29,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'START_BULK_DOWNLOAD':
       // Support both legacy msg.urls (fallback) and new msg.items with domIndex
       const itemsToDownload = msg.items || (msg.urls || []).map((url, idx) => ({ url, domIndex: -1 }));
-      chrome.storage.local.get({ noCapMode: false }, (result) => {
-        startConcurrentDownload(itemsToDownload, result.noCapMode);
-      });
+      startConcurrentDownload(itemsToDownload);
       sendResponse({ success: true });
       return true;
 
@@ -42,6 +40,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     case 'CLEAR_FINISHED':
       downloadState.justFinished = false;
+      // Broadcast clear to popup
+      chrome.runtime.sendMessage({ type: 'DOWNLOAD_CLEARED' }).catch(() => {});
+      // Broadcast clear to all tabs
+      chrome.tabs.query({}, (tabs) => {
+        tabs.forEach(tab => {
+          if (tab.id) {
+            chrome.tabs.sendMessage(tab.id, { type: 'DOWNLOAD_CLEARED' }).catch(() => {});
+          }
+        });
+      });
       sendResponse({ ok: true });
       return true;
 
@@ -52,7 +60,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // ===== Concurrent download queue engine =====
 
-function startConcurrentDownload(items, noCap) {
+function startConcurrentDownload(items) {
   const now = new Date();
   const YYYY = now.getFullYear();
   const MM = String(now.getMonth() + 1).padStart(2, '0');
@@ -66,7 +74,6 @@ function startConcurrentDownload(items, noCap) {
     isDownloading: true,
     justFinished: false,
     batchTimestamp: batchTimestamp,
-    noCap: noCap,
     total: items.length,
     completed: 0,
     currentFile: '',
@@ -82,13 +89,16 @@ function startConcurrentDownload(items, noCap) {
   activeDownloads.clear();
   activeCount = 0;
 
+  // Immediately notify progress to sync popup and widget
+  notifyProgress();
+
   processNext();
 }
 
 function processNext() {
   if (!downloadState.isDownloading) return;
 
-  const cap = downloadState.noCap ? (downloadQueue.length + activeCount) : CONCURRENCY_LIMIT;
+  const cap = CONCURRENCY_LIMIT;
 
   // Fill active downloads up to concurrency limit
   while (activeCount < cap && downloadQueue.length > 0) {
@@ -98,7 +108,7 @@ function processNext() {
 
     const num = String(item.index + 1).padStart(4, '0');
     const ext = guessExtension(item.url);
-    const filename = `ChatGPT_Images/Image_${downloadState.batchTimestamp}_${num}.${ext}`;
+    const filename = `ChatGPT_Images/ChatGPT_${downloadState.batchTimestamp}_${num}.${ext}`;
     
     downloadState.currentFile = filename;
 
@@ -212,6 +222,7 @@ chrome.downloads.onChanged.addListener((delta) => {
 function notifyProgress() {
   const payload = {
     type: 'DOWNLOAD_PROGRESS',
+    isDownloading: downloadState.isDownloading,
     completed: downloadState.completed,
     total: downloadState.total,
     currentFile: downloadState.currentFile,

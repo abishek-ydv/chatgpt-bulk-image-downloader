@@ -19,6 +19,7 @@
   let hiResUrlMap    = new Map(); // fileId -> high-resolution URL cache
   let dlState        = { isDownloading: false, isCompleted: false, completed: 0, total: 0 };
   let widgetEl       = null;
+  let accessToken    = null;
 
   const P = 'cgpt-bdl'; // class prefix for isolation
 
@@ -35,16 +36,24 @@
         position: absolute !important;
         inset: 0 !important;
         z-index: 99999 !important;
-        cursor: pointer !important;
+        cursor: default !important;
         display: flex !important;
         align-items: flex-start !important;
         justify-content: flex-start !important;
+        gap: 8px !important;
         padding: 8px !important;
         border-radius: inherit !important;
         transition: background .2s ease, box-shadow .2s ease !important;
         box-sizing: border-box !important;
-        pointer-events: auto !important;
+        pointer-events: none !important;
         animation: ${P}-in .25s ease-out !important;
+      }
+      .${P}-ov.cgpt-selecting {
+        pointer-events: auto !important;
+        cursor: pointer !important;
+      }
+      .${P}-ov.cgpt-selecting:hover {
+        background: rgba(139,92,246,.18) !important;
       }
       .${P}-ov:hover {
         background: rgba(139,92,246,.18) !important;
@@ -106,6 +115,54 @@
       .${P}-range .${P}-bg {
         background: rgba(139,92,246,.85) !important;
         border-color: rgba(139,92,246,.85) !important;
+      }
+
+      /* ---- Default visibility rules ---- */
+      .cgpt-container .${P}-bg {
+        display: none !important;
+      }
+      .cgpt-container .${P}-single-dl {
+        display: none !important;
+      }
+
+      /* In selection mode, show selection badges */
+      .cgpt-container .${P}-ov.cgpt-selecting .${P}-bg {
+        display: flex !important;
+      }
+
+      /* On hover of container when NOT in selection mode, show the download button */
+      .cgpt-container:hover .${P}-ov:not(.cgpt-selecting) .${P}-single-dl {
+        display: flex !important;
+        pointer-events: auto !important;
+      }
+
+      /* ---- Single Download Button ---- */
+      .${P}-single-dl {
+        width: 28px !important;
+        height: 28px !important;
+        border-radius: 50% !important;
+        border: 1.5px solid rgba(255,255,255,0.35) !important;
+        background: rgba(15, 15, 20, 0.45) !important;
+        backdrop-filter: blur(8px) !important;
+        -webkit-backdrop-filter: blur(8px) !important;
+        color: white !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        cursor: pointer !important;
+        transition: all .2s ease !important;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.3) !important;
+        flex-shrink: 0 !important;
+        padding: 0 !important;
+      }
+      .${P}-single-dl:hover {
+        background: rgba(15, 15, 20, 0.7) !important;
+        border-color: rgba(255,255,255,0.75) !important;
+        transform: scale(1.1) !important;
+      }
+      .${P}-single-dl svg {
+        display: block !important;
+        pointer-events: none !important;
       }
 
       /* ---- Label under badge ---- */
@@ -350,48 +407,28 @@
 
   // ===== Image discovery =====
   // The ChatGPT images page loads images dynamically. We look for <img>
-  // elements whose src contains the estuary content endpoint, or
-  // common ChatGPT image CDN patterns.
+  // elements whose src matches actual user-generated CDN paths. This avoids
+  // matching static preset suggestion cards (e.g. under "Create an image").
   function findGalleryImages() {
     const found = [];
-    document.querySelectorAll('img').forEach(img => {
+    const mainEl = document.querySelector('main') || document.body;
+    mainEl.querySelectorAll('img').forEach(img => {
       const src = (img.src || img.currentSrc || '').toLowerCase();
 
-      // Skip tiny placeholder / base64 images
+      // Skip tiny placeholder / base64 images, icons, and avatars
       if (src.startsWith('data:')) return;
+      if (src.includes('sprite') || src.includes('avatar') || src.includes('icon') || src.includes('logo')) return;
 
-      // Match estuary content API or known CDN patterns
-      if (
-        src.includes('/backend-api/estuary/content') ||
-        src.includes('oaiusercontent.com') ||
-        src.includes('openai.com/file') ||
-        src.includes('dalleprodsec')
-      ) {
+      // Only match actual generated image files (CDN patterns)
+      const isGeneratedCDN = src.includes('/backend-api/estuary/content') ||
+                             src.includes('oaiusercontent.com') ||
+                             src.includes('openai.com/file') ||
+                             src.includes('dalleprodsec');
+
+      if (isGeneratedCDN) {
         found.push(img);
-        return;
       }
-
-      // Fallback: images inside the main gallery grid that look like generated
-      // images (large, not icons/avatars). We look for images whose closest
-      // <section> or gallery wrapper contains them.
-      // This catches cases where the CDN host changes.
     });
-
-    // If no CDN images found, try a broader heuristic: any visible <img> in
-    // the gallery region that is reasonably large.
-    if (found.length === 0) {
-      const mainEl = document.querySelector('main') || document.body;
-      mainEl.querySelectorAll('img').forEach(img => {
-        const src = (img.src || '').toLowerCase();
-        if (src.startsWith('data:')) return;
-        if (src.includes('sprite') || src.includes('avatar') || src.includes('icon')) return;
-        // Must be visible and a certain minimum size
-        const rect = img.getBoundingClientRect();
-        if (rect.width >= 80 && rect.height >= 80) {
-          found.push(img);
-        }
-      });
-    }
 
     return found;
   }
@@ -428,16 +465,50 @@
       container.style.position = 'relative';
     }
 
+    container.classList.add('cgpt-container');
+
     const ov = document.createElement('div');
-    ov.className = P + '-ov';
+    ov.className = P + '-ov' + (selectionMode ? ' cgpt-selecting' : '');
     ov.dataset.idx = String(index);
 
     const badge = document.createElement('div');
     badge.className = P + '-bg';
     ov.appendChild(badge);
 
+    // Single-image instant download button
+    const dlBtn = document.createElement('button');
+    dlBtn.className = P + '-single-dl';
+    dlBtn.title = 'Download this image instantly';
+    dlBtn.innerHTML = `
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+      </svg>
+    `;
+    dlBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+
+      if (dlState.isDownloading) return; // Prevent clicking during active bulk download
+
+      const fullUrl = getFullResUrl(img);
+      if (fullUrl && !fullUrl.startsWith('data:')) {
+        chrome.runtime.sendMessage({
+          type: 'START_BULK_DOWNLOAD',
+          items: [{ url: fullUrl, domIndex: index }]
+        });
+      }
+    }, true);
+    ov.appendChild(dlBtn);
+
     // Click handler
     ov.addEventListener('click', (e) => {
+      // If selection mode is not active, let the click pass through
+      if (!selectionMode) return;
+
+      // If they clicked the single download button, let it be handled there
+      if (e.target.closest('.' + P + '-single-dl')) return;
+
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -447,8 +518,16 @@
     }, true);
 
     // Also block mousedown/mouseup to prevent the page from navigating
-    ov.addEventListener('mousedown', (e) => { e.stopPropagation(); }, true);
-    ov.addEventListener('mouseup', (e) => { e.stopPropagation(); }, true);
+    ov.addEventListener('mousedown', (e) => {
+      if (selectionMode) {
+        e.stopPropagation();
+      }
+    }, true);
+    ov.addEventListener('mouseup', (e) => {
+      if (selectionMode) {
+        e.stopPropagation();
+      }
+    }, true);
 
     container.appendChild(ov);
     overlayMap.set(img, ov);
@@ -481,6 +560,7 @@
 
     refreshVisuals();
     broadcastState();
+    updateWidgetUI();
   }
 
   function getRange() {
@@ -587,10 +667,8 @@
     firstIndex = -1;
     secondIndex = -1;
 
-    injectStyles();
-    galleryImages = findGalleryImages();
-    galleryImages.forEach((img, i) => addOverlay(img, i));
-    startObserver();
+    // Add selecting class to all overlays to activate range selection cursor and events
+    overlayMap.forEach(ov => ov.classList.add('cgpt-selecting'));
 
     // Fetch high-resolution image mappings in background
     getAccessToken().then(token => {
@@ -607,9 +685,13 @@
     firstIndex = -1;
     secondIndex = -1;
 
-    stopObserver();
-    removeAllOverlays();
-    galleryImages = [];
+    // Reset overlay class names to base class, hiding selection badges
+    overlayMap.forEach(ov => {
+      ov.className = P + '-ov';
+      const badge = ov.querySelector('.' + P + '-bg');
+      if (badge) badge.textContent = '';
+      ov.querySelector('.' + P + '-label')?.remove();
+    });
 
     return getState();
   }
@@ -645,7 +727,7 @@
     // --- Strategy 1: Unwrap Next.js /_next/image proxy ---
     if (url.includes('/_next/image')) {
       try {
-        const parsed = new URL(url);
+        const parsed = new URL(url, window.location.origin);
         const original = parsed.searchParams.get('url');
         if (original) {
           // original may be relative (e.g. /backend-api/...) or absolute
@@ -664,12 +746,12 @@
         // Also unwrap if the srcset entry is a /_next/image URL
         if (best.includes('/_next/image')) {
           try {
-            const p = new URL(best);
+            const p = new URL(best, window.location.origin);
             const o = p.searchParams.get('url');
             if (o) return o.startsWith('http') ? o : new URL(o, p.origin).href;
           } catch {}
         }
-        return best;
+        return best.startsWith('http') ? best : new URL(best, window.location.origin).href;
       }
     }
 
@@ -739,16 +821,33 @@
     let debounce = null;
 
     observer = new MutationObserver(() => {
-      if (!selectionMode) return;
       clearTimeout(debounce);
       debounce = setTimeout(() => {
         const current = findGalleryImages();
-        if (current.length !== galleryImages.length) {
+        
+        // Detailed check: count, elements, and src URL matches
+        let hasChanged = current.length !== galleryImages.length;
+        if (!hasChanged) {
+          for (let i = 0; i < current.length; i++) {
+            if (current[i] !== galleryImages[i] || current[i].src !== galleryImages[i].src) {
+              hasChanged = true;
+              break;
+            }
+          }
+        }
+
+        if (hasChanged) {
           galleryImages = current;
           removeAllOverlays();
           galleryImages.forEach((img, i) => addOverlay(img, i));
           refreshVisuals();
           broadcastState();
+          updateWidgetUI();
+
+          // Refresh high-res url mappings when new images appear
+          if (accessToken) {
+            fetchRecentImages(accessToken, 2);
+          }
         }
       }, 300);
     });
@@ -880,6 +979,11 @@
 
     injectStyles();
 
+    // Start finding images and attaching overlays immediately
+    galleryImages = findGalleryImages();
+    galleryImages.forEach((img, i) => addOverlay(img, i));
+    startObserver();
+
     widgetEl = document.createElement('div');
     widgetEl.className = 'cgpt-widget';
     widgetEl.innerHTML = `
@@ -912,8 +1016,8 @@
           dlState.total = state.total;
           
           selectionMode = true;
-          galleryImages = findGalleryImages();
-          galleryImages.forEach((img, i) => addOverlay(img, i));
+          // Apply cgpt-selecting class to all overlays
+          overlayMap.forEach(ov => ov.classList.add('cgpt-selecting'));
           createCovers(state.items);
           updateImageCovers(state.items);
           updateWidgetUI();
@@ -924,12 +1028,20 @@
           dlState.total = state.total;
           
           selectionMode = true;
-          galleryImages = findGalleryImages();
-          galleryImages.forEach((img, i) => addOverlay(img, i));
+          // Apply cgpt-selecting class to all overlays
+          overlayMap.forEach(ov => ov.classList.add('cgpt-selecting'));
           createCovers(state.items);
           updateImageCovers(state.items);
           updateWidgetUI();
         }
+      }
+    });
+
+    // Fetch high-resolution image mappings in background on load
+    getAccessToken().then(token => {
+      if (token) {
+        accessToken = token;
+        fetchRecentImages(accessToken);
       }
     });
   }
@@ -1180,6 +1292,7 @@
           });
           break;
         case 'DOWNLOAD_PROGRESS':
+          if (!msg.isDownloading) break;
           dlState.isDownloading = true;
           dlState.isCompleted = false;
           dlState.completed = msg.completed;
@@ -1202,6 +1315,14 @@
           updateWidgetUI();
           broadcastState();
           break;
+        case 'DOWNLOAD_CLEARED':
+          dlState.isDownloading = false;
+          dlState.isCompleted = false;
+          exitSelection();
+          clearCovers();
+          updateWidgetUI();
+          broadcastState();
+          break;
         default:
           sendResponse(null);
       }
@@ -1215,8 +1336,7 @@
   // Let background know the content script is alive
   console.log('[ChatGPT Bulk DL] Content script loaded on', location.href);
 
-  // Periodic SPA URL check to create/update or destroy the widget
-  setInterval(() => {
+  function checkUrlAndManageWidget() {
     const isImagesPage = window.location.href.includes('chatgpt.com/images');
     if (isImagesPage) {
       if (!widgetEl) {
@@ -1230,5 +1350,11 @@
         widgetEl = null;
       }
     }
-  }, 1000);
+  }
+
+  // Run initial check immediately on load
+  checkUrlAndManageWidget();
+
+  // Periodic SPA URL check to create/update or destroy the widget
+  setInterval(checkUrlAndManageWidget, 1000);
 })();
